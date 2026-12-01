@@ -5729,7 +5729,8 @@ app.post("/call-message/:companyId", async (req, reply) => {
       session.history = session.history.slice(-20);
     }
     return reply.code(200).send({ ok: true, reply: replyText });
-  } catch {
+  } catch (e) {
+    app.log.error({ err: e, companyId, provider: getSettings().provider ?? "built-in" }, "call-message aiGateway failed");
     return reply.code(200).send({ ok: true, reply: "I'm here to help! Could you please repeat that?" });
   }
 });
