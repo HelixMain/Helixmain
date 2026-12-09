@@ -2,7 +2,7 @@
  * salesPipeline — lead hunting, qualification, closer portfolio, CRM-lite.
  *
  * All outreach sends are H-gated through SparkGatekeeper:
- *   submitOutreachForApproval() POSTs to localhost:9100/hold and returns a holdQueueId.
+ *   submitOutreachForApproval() POSTs an action-proposal to SparkGatekeeper /hold and returns a holdQueueId.
  *   Email is NEVER sent directly from this service.
  *
  * Sources:
@@ -16,6 +16,7 @@ import { randomUUID } from "crypto";
 import * as fs from "fs/promises";
 import * as path from "path";
 import { aiGateway } from "./aiGateway";
+import { buildProposal, submitHold } from "./holdQueue";
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -829,28 +830,19 @@ export async function submitOutreachForApproval(
   lead: Lead,
   companyId: string,
 ): Promise<string> {
-  const res = await fetch("http://localhost:9100/hold", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
+  // Throws if the gatekeeper is unreachable or returns no hold id; a hold id
+  // is never made up locally.
+  const { holdId: holdQueueId } = await submitHold(
+    buildProposal({
       companyId,
-      action: "sales.send_email",
+      capability: "email.send",
+      tool: "sales.send_email",
+      target: "email",
+      operation: "send",
       risk: "high",
-      payload: {
-        to:      lead.email,
-        subject: draft.subjectLine,
-        body:    draft.emailBody,
-      },
+      arguments: { to: lead.email, subject: draft.subjectLine, body: draft.emailBody },
     }),
-  });
-
-  if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    throw new Error(`SparkGatekeeper error ${res.status}: ${text.slice(0, 300)}`);
-  }
-
-  const json = (await res.json()) as { holdQueueId?: string; id?: string };
-  const holdQueueId = json.holdQueueId ?? json.id ?? randomUUID();
+  );
 
   // Persist on draft reference — callers should re-assign
   draft.holdQueueId = holdQueueId;

@@ -535,7 +535,9 @@ export const api = {
       try {
         const a = JSON.parse(h.action_json)
         action = a.tool ?? a.kind ?? a.action ?? h.action_id
-        const p = a.payload && typeof a.payload === 'object' ? a.payload : null
+        // /invoke holds carry `payload`; /hold action-proposals carry `arguments`.
+        const body = a.payload ?? a.arguments
+        const p = body && typeof body === 'object' ? body : null
         context = p ? `${a.tool ?? a.kind}: ${JSON.stringify(p)}` : (a.summary ?? h.action_json)
         if (a.risk === 'low' || a.risk === 'medium' || a.risk === 'high') risk = a.risk
       } catch { /* keep raw */ }

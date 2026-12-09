@@ -174,8 +174,9 @@ function renderTrail(trailJson: string): HTMLElement {
 
 function renderAction(actionJson: string): string {
   try {
-    const a: Action = JSON.parse(actionJson);
-    const parts = [a.kind];
+    const a: Action & { operation?: string } = JSON.parse(actionJson);
+    // /hold action-proposals have `operation` instead of `kind`.
+    const parts = [a.kind ?? a.operation];
     if (a.tool) parts.push(`tool: ${a.tool}`);
     return parts.join(" · ");
   } catch {
@@ -184,13 +185,14 @@ function renderAction(actionJson: string): string {
 }
 
 function renderPayload(actionJson: string): HTMLElement | null {
-  let a: Action;
+  let a: Action & { arguments?: unknown };
   try {
     a = JSON.parse(actionJson);
   } catch {
     return null;
   }
-  const payload = a.payload;
+  // /invoke holds carry `payload`; /hold action-proposals carry `arguments`.
+  const payload = a.payload ?? a.arguments;
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
   const entries = Object.entries(payload as Record<string, unknown>).filter(
     ([, v]) => v !== null && v !== undefined && v !== "",

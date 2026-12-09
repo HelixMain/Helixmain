@@ -3277,10 +3277,11 @@ app.post("/billing/checkout", { preHandler: requireAuth }, async (req, reply) =>
 
   const STRIPE_KEY = process.env.STRIPE_SECRET_KEY;
   if (!STRIPE_KEY) {
+    // Honest "not configured": no checkout link of any kind is returned.
     return reply.code(200).send({
       ok: false,
+      configured: false,
       error: "Stripe not configured",
-      mockUrl: "https://buy.stripe.com/test",
     });
   }
 

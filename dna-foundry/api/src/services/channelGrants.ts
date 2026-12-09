@@ -2,12 +2,14 @@
  * channelGrants — MCP channel grant derivation + H-gated email/social sends.
  *
  * All send/post actions are H-gated through SparkGatekeeper:
- *   sendEmail() and postToSocial() POST to localhost:9100/hold and return holdQueueId.
+ *   sendEmail() and postToSocial() POST an action-proposal to SparkGatekeeper /hold
+ *   (see holdQueue.ts) and return holdQueueId.
  *   Messages are NEVER delivered without owner approval in the hold queue.
  *
  * Channel grants are derived from card.operations.channels[].
  * Each channel type maps to specific MCP tool names.
  */
+import { buildProposal, submitHold, type ProposalInput } from "./holdQueue";
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -108,36 +110,10 @@ export class ChannelNotGranted extends Error {
 // SparkGatekeeper hold queue
 // ---------------------------------------------------------------------------
 
-const SPARK_GATEKEEPER_URL = "http://localhost:9100/hold";
-
-async function submitToHoldQueue(payload: Record<string, unknown>): Promise<string> {
-  let res: Response;
-  try {
-    res = await fetch(SPARK_GATEKEEPER_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    throw new Error(
-      `SparkGatekeeper unreachable — action NOT submitted. Original error: ${msg}`,
-    );
-  }
-
-  if (!res.ok) {
-    const body = await res.text().catch(() => "");
-    throw new Error(
-      `SparkGatekeeper returned HTTP ${res.status}: ${body.slice(0, 500)}`,
-    );
-  }
-
-  const json = (await res.json()) as { id?: string };
-  if (!json.id) {
-    throw new Error("SparkGatekeeper response missing 'id' — action NOT submitted.");
-  }
-
-  return json.id;
+/** Send an action proposal to SparkGatekeeper's POST /hold; returns the hold id. */
+async function submitToHoldQueue(input: ProposalInput): Promise<string> {
+  const { holdId } = await submitHold(buildProposal(input));
+  return holdId;
 }
 
 // ---------------------------------------------------------------------------
@@ -186,14 +162,13 @@ export async function sendEmail(
 
   const holdQueueId = await submitToHoldQueue({
     companyId,
-    action: "email.send",
+    capability: "email.send",
+    tool: "email.send",
+    target: "email",
+    operation: "send",
     risk: "medium",
-    payload: {
-      provider,
-      to,
-      subject,
-      body,
-    },
+    arguments: { provider, to, subject, body },
+    card,
   });
 
   return { holdQueueId };
@@ -226,17 +201,15 @@ export async function postToSocial(
     }
   }
 
-  const holdPayload: Record<string, unknown> = {
+  const holdQueueId = await submitToHoldQueue({
     companyId,
-    action: "social.post",
+    capability: "social.post",
+    tool: "social.post",
+    target: `social.${channel}`,
+    operation: "publish",
     risk: "medium",
-    payload: {
-      channel,
-      content,
-      ...(mediaUrl ? { mediaUrl } : {}),
-    },
-  };
-
-  const holdQueueId = await submitToHoldQueue(holdPayload);
+    arguments: { channel, content, ...(mediaUrl ? { mediaUrl } : {}) },
+    card: card ?? null,
+  });
   return { holdQueueId };
 }

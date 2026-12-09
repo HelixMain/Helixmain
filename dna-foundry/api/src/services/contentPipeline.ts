@@ -2,7 +2,7 @@
  * contentPipeline — Sacred Core campaign PRD + autonomous asset engine.
  *
  * All publish/send/post actions are H-gated through SparkGatekeeper:
- *   submitForApproval() POSTs to localhost:9100/hold and returns a holdQueueId.
+ *   submitForApproval() POSTs an action-proposal to SparkGatekeeper /hold and returns a holdQueueId.
  *   The asset is NEVER published without owner approval in the hold queue.
  */
 
@@ -11,6 +11,7 @@ import * as fs from "fs/promises";
 import * as path from "path";
 import { aiGateway } from "./aiGateway";
 import { validateContent } from "./brandVoiceValidator";
+import { buildProposal, submitHold } from "./holdQueue";
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -463,11 +464,9 @@ export async function validateBrandVoice(
 // submitForApproval  (H-gate: SparkGatekeeper)
 // ---------------------------------------------------------------------------
 
-const SPARK_GATEKEEPER_URL = "http://localhost:9100/hold";
-
 /**
- * Submit an approved asset to SparkGatekeeper's hold queue.
- * Returns the holdQueueId assigned by SparkGatekeeper.
+ * Submit an approved asset to SparkGatekeeper's hold queue (POST /hold, see
+ * holdQueue.ts). Returns the hold id assigned by SparkGatekeeper.
  *
  * IMPORTANT: If SparkGatekeeper is unreachable this function THROWS.
  * The asset must never be auto-published on gatekeeper failure.
@@ -476,49 +475,28 @@ export async function submitForApproval(
   asset: CampaignAsset,
   companyId: string,
 ): Promise<string> {
-  let res: Response;
-  try {
-    res = await fetch(SPARK_GATEKEEPER_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        companyId,
-        action: "content.publish",
-        asset,
-        risk: "medium",
-      }),
-    });
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    throw new Error(
-      `SparkGatekeeper unreachable — asset NOT submitted. Original error: ${msg}`,
-    );
-  }
-
-  if (!res.ok) {
-    const body = await res.text().catch(() => "");
-    throw new Error(
-      `SparkGatekeeper returned HTTP ${res.status}: ${body.slice(0, 500)}`,
-    );
-  }
-
-  const json = (await res.json()) as { id?: string };
-  if (!json.id) {
-    throw new Error(
-      "SparkGatekeeper response missing 'id' — asset NOT submitted.",
-    );
-  }
+  const { holdId } = await submitHold(
+    buildProposal({
+      companyId,
+      capability: "content.publish",
+      tool: "content.publish",
+      target: "content",
+      operation: "publish",
+      risk: "medium",
+      arguments: { asset },
+    }),
+  );
 
   // Update the in-memory store so the caller can see the holdQueueId
   const stored = assetStore.get(asset.id);
   if (stored) {
-    stored.holdQueueId = json.id;
+    stored.holdQueueId = holdId;
     stored.status = "approved";
     stored.updatedAt = now();
     saveContentStores().catch(() => {});
   }
 
-  return json.id;
+  return holdId;
 }
 
 // ---------------------------------------------------------------------------
