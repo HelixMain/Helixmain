@@ -70,7 +70,8 @@ Arguments:
   `status` composes credits + latest plan + usage history; a company with no plan
   yet answers `plan: null` with `plan_http_status: 404` — a real answer, not an
   error. `checkout` returns the API's `checkoutUrl` verbatim (or the API's honest
-  `"Stripe not configured"` + `mockUrl` when no Stripe key is set) and adds no
+  `ok:false, configured:false, "Stripe not configured"` with no URL when no
+  Stripe key is set) and adds no
   credits.
 - `analytics.query` — `companyId` (req), `period` (`day|week|month`, default
   week), `enriched` (bool). With `enriched`, note the API computes the **lead

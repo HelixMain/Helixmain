@@ -195,11 +195,9 @@ export function BillingPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ companyId, priceId }),
       })
-      const data = await res.json() as { ok: boolean; checkoutUrl?: string; mockUrl?: string; error?: string }
+      const data = await res.json() as { ok: boolean; checkoutUrl?: string; error?: string }
       if (data.ok && data.checkoutUrl) {
         window.location.href = data.checkoutUrl
-      } else if (data.mockUrl) {
-        window.open(data.mockUrl, '_blank')
       } else {
         setError(data.error ?? 'Checkout failed')
       }
