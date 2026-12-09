@@ -1,6 +1,7 @@
 /// HTTP approval surface for the SparkGatekeeper hold queue.
 ///
 /// Routes:
+///   POST /hold                   — queue an action-proposal.json for human approval
 ///   GET  /held                   — list pending held operations
 ///   GET  /held/:id               — single held operation
 ///   GET  /receipts/:id           — fetch a signed GovernanceReceipt by id
@@ -16,7 +17,7 @@
 /// against a registered passkey — there is no other code path to approval.
 use crate::receipt_signer::ReceiptSigner;
 use crate::sidecar::{self, SidecarResponse};
-use crate::types::{Action, ActionRequest, Card, GateContext, PolicySeed, ToolAllowlist};
+use crate::types::{Action, ActionRequest, Card, GateContext, HoldProposal, PolicySeed, ToolAllowlist};
 use crate::SparkGatekeeper;
 use chrono::Utc;
 use uuid::Uuid;
@@ -177,6 +178,7 @@ pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/invoke", post(invoke))
+        .route("/hold", post(hold))
         .route("/held", get(list_held))
         .route("/held/:id", get(get_held))
         .route("/receipts/:id", get(get_receipt))
@@ -274,6 +276,45 @@ async fn invoke(
                 .into_response())
         }
     }
+}
+
+/// POST /hold — queue an `agent-os/contracts/action-proposal.json` for a human.
+///
+/// This is the hand-off the DNA Foundry API uses for email, social, content and
+/// outreach actions (channelGrants, contentPipeline, salesPipeline). Unlike
+/// /invoke it never allows anything through: the answer is always
+///   202  held  — `{"status":"held","hold_id":...,"action_id":...}`
+///   400        — the proposal breaks the contract
+///   403        — a card policy is loaded and the proposal names another org
+async fn hold(
+    State(state): State<Arc<AppState>>,
+    Json(proposal): Json<HoldProposal>,
+) -> Result<Response, ApiError> {
+    proposal.validate().map_err(ApiError::BadRequest)?;
+    let card = state.policy.as_ref().map(|p| &p.card);
+    if let Some(c) = card {
+        if c.organization_id != proposal.organization_id {
+            return Ok((
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({
+                    "status": "denied",
+                    "action_id": proposal.id,
+                    "error": "organization_id does not match the loaded card",
+                })),
+            )
+                .into_response());
+        }
+    }
+    let hold_id = state.gatekeeper.hold_queue.enqueue_proposal(&proposal, card)?;
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(serde_json::json!({
+            "status": "held",
+            "hold_id": hold_id,
+            "action_id": proposal.id,
+        })),
+    )
+        .into_response())
 }
 
 /// Best-effort forward of an allowed action to the MCP tool bus.

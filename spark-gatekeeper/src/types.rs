@@ -305,3 +305,70 @@ pub struct GovernanceReceipt {
     /// signer_key and signature themselves).
     pub signature: String,
 }
+
+// ── Hold proposal (POST /hold) ────────────────────────────────────────────────
+
+/// Body of `POST /hold`: an `agent-os/contracts/action-proposal.json` document,
+/// plus the optional card-grounding fields from plan §3.1 (`card_id`,
+/// `card_version`, `acting_hash`). A proposal sent here always waits for a
+/// human; `/hold` never lets anything through on its own.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HoldProposal {
+    /// `act_` followed by 8+ lowercase letters/digits (contract pattern).
+    pub id: String,
+    pub organization_id: String,
+    pub agent_id: String,
+    pub task_id: String,
+    pub capability: String,
+    pub tool: String,
+    pub target: String,
+    pub operation: String,
+    pub risk: RiskLevel,
+    #[serde(default)]
+    pub arguments: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_cost_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposed_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_version: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acting_hash: Option<String>,
+}
+
+impl HoldProposal {
+    /// Checks the parts of the contract serde can't: the id pattern, non-empty
+    /// required strings, and an object (or absent) `arguments`.
+    pub fn validate(&self) -> Result<(), String> {
+        let suffix = self.id.strip_prefix("act_").ok_or("id must start with act_")?;
+        if suffix.len() < 8
+            || !suffix.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        {
+            return Err("id must match ^act_[a-z0-9]{8,}$".into());
+        }
+        for (name, v) in [
+            ("organization_id", &self.organization_id),
+            ("agent_id", &self.agent_id),
+            ("task_id", &self.task_id),
+            ("capability", &self.capability),
+            ("tool", &self.tool),
+            ("target", &self.target),
+            ("operation", &self.operation),
+        ] {
+            if v.trim().is_empty() {
+                return Err(format!("{name} must not be empty"));
+            }
+        }
+        if !(self.arguments.is_object() || self.arguments.is_null()) {
+            return Err("arguments must be an object".into());
+        }
+        if let Some(c) = self.estimated_cost_usd {
+            if !(c >= 0.0) {
+                return Err("estimated_cost_usd must be >= 0".into());
+            }
+        }
+        Ok(())
+    }
+}

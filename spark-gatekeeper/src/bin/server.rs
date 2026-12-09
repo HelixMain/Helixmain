@@ -9,6 +9,9 @@
 ///   SPARK_POLICY_SEED     — policy-seed.json     } enable POST /invoke. Unset →
 ///   SPARK_TOOL_ALLOWLIST  — tool-allowlist.json  } /invoke answers 503.
 ///   TOOL_BUS_URL          — MCP tool bus an `allow` verdict forwards to (optional)
+///
+/// POST /hold (api.rs) is the hand-off the DNA Foundry API uses: it takes an
+/// agent-os/contracts/action-proposal.json and always queues it for a human.
 use spark_gatekeeper::{
     api::LoadedPolicy,
     gates::rhythm::{InMemoryRateLimitStore, RhythmGate},

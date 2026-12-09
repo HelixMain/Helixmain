@@ -1,6 +1,6 @@
 /// Hold queue: durable SQLite store for escalated operations.
 /// Approval surface is TypeScript (Human presents, never controls).
-use crate::types::{GateContext, GateResult, GovernanceReceipt, GateTrail, Receipt, Verdict};
+use crate::types::{Card, GateContext, GateResult, GovernanceReceipt, GateTrail, HoldProposal, Receipt, Verdict};
 use chrono::{DateTime, Duration, Utc};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -118,6 +118,49 @@ impl HoldQueue {
                 ctx.action.id,
                 action_json,
                 trail_json,
+                now.to_rfc3339(),
+                expires.to_rfc3339(),
+            ],
+        )?;
+        Ok(id)
+    }
+
+    /// Enqueue an `action-proposal.json` sent to `POST /hold`. Returns the hold id.
+    ///
+    /// Card fields come from the loaded card policy when there is one, otherwise
+    /// from the proposal's own optional fields. A field nobody supplied is stored
+    /// as an empty string (version 0), never a guessed value. The gate trail is
+    /// empty: no gate ran, because a proposal on /hold always waits for a human.
+    pub fn enqueue_proposal(
+        &self,
+        proposal: &HoldProposal,
+        card: Option<&Card>,
+    ) -> rusqlite::Result<String> {
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now();
+        let expires = now + self.ttl;
+        let (card_id, card_version, acting_hash) = match card {
+            Some(c) => (c.id.clone(), c.version, c.acting_hash.clone()),
+            None => (
+                proposal.card_id.clone().unwrap_or_default(),
+                proposal.card_version.unwrap_or(0),
+                proposal.acting_hash.clone().unwrap_or_default(),
+            ),
+        };
+        let action_json = serde_json::to_string(proposal).unwrap_or_default();
+
+        self.conn.lock().unwrap().execute(
+            "INSERT INTO held_operations
+             (id, card_id, card_version, acting_hash, org_id, action_id, action_json, trail_json, proposed_at, expires_at, status)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, '[]', ?8, ?9, 'pending')",
+            params![
+                id,
+                card_id,
+                card_version,
+                acting_hash,
+                proposal.organization_id,
+                proposal.id,
+                action_json,
                 now.to_rfc3339(),
                 expires.to_rfc3339(),
             ],
