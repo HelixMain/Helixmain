@@ -22,6 +22,35 @@ pub struct HeldOperation {
     pub status: HoldStatus,
 }
 
+/// An approved hold whose approval receipt is signed (proof the WebAuthn
+/// ceremony happened) and that no executor has claimed yet.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApprovedHold {
+    #[serde(flatten)]
+    pub hold: HeldOperation,
+    pub approval_receipt_id: String,
+}
+
+/// What an executor did with an approved hold. One row per hold, ever: the
+/// primary key is what stops a second send.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExecutionRecord {
+    pub hold_id: String,
+    /// `exec_` + 32 hex chars.
+    pub execution_id: String,
+    pub approval_receipt_id: String,
+    pub worker_id: String,
+    /// `claimed` while the executor works, then `sent`, `refused` or `failed`.
+    pub status: String,
+    pub provider: Option<String>,
+    pub provider_message_id: Option<String>,
+    pub detail: Option<String>,
+    pub claimed_at: String,
+    pub finished_at: Option<String>,
+}
+
+pub const EXECUTION_FINAL_STATUSES: [&str; 3] = ["sent", "refused", "failed"];
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HoldStatus {
@@ -68,6 +97,18 @@ impl HoldQueue {
                 signature            TEXT,
                 receipt_body_hash    TEXT,
                 parent_receipt_hash  TEXT
+            );
+            CREATE TABLE IF NOT EXISTS executions (
+                hold_id              TEXT PRIMARY KEY,
+                execution_id         TEXT NOT NULL,
+                approval_receipt_id  TEXT NOT NULL,
+                worker_id            TEXT NOT NULL,
+                status               TEXT NOT NULL,
+                provider             TEXT,
+                provider_message_id  TEXT,
+                detail               TEXT,
+                claimed_at           TEXT NOT NULL,
+                finished_at          TEXT
             );
             CREATE TABLE IF NOT EXISTS webauthn_passkeys (
                 user_id      TEXT PRIMARY KEY,
@@ -166,6 +207,138 @@ impl HoldQueue {
             ],
         )?;
         Ok(id)
+    }
+
+    /// Approved holds with a signed approval receipt and no execution row yet.
+    pub fn approved_unexecuted(&self) -> rusqlite::Result<Vec<ApprovedHold>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT h.id, h.card_id, h.card_version, h.acting_hash, h.org_id, h.action_id,
+                    h.action_json, h.trail_json, h.proposed_at, h.expires_at, r.id
+             FROM held_operations h
+             JOIN receipts r ON r.action_id = h.action_id AND r.signature IS NOT NULL
+             LEFT JOIN executions e ON e.hold_id = h.id
+             WHERE h.status = 'approved' AND e.hold_id IS NULL
+             ORDER BY h.proposed_at ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let proposed_at: String = row.get(8)?;
+            let expires_at: String = row.get(9)?;
+            Ok(ApprovedHold {
+                hold: HeldOperation {
+                    id: row.get(0)?,
+                    card_id: row.get(1)?,
+                    card_version: row.get(2)?,
+                    acting_hash: row.get(3)?,
+                    org_id: row.get(4)?,
+                    action_id: row.get(5)?,
+                    action_json: row.get(6)?,
+                    trail_json: row.get(7)?,
+                    proposed_at: DateTime::parse_from_rfc3339(&proposed_at)
+                        .map(|d| d.with_timezone(&Utc))
+                        .unwrap_or_else(|_| Utc::now()),
+                    expires_at: DateTime::parse_from_rfc3339(&expires_at)
+                        .map(|d| d.with_timezone(&Utc))
+                        .unwrap_or_else(|_| Utc::now()),
+                    status: HoldStatus::Approved,
+                },
+                approval_receipt_id: row.get(10)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    /// Claim an approved hold for execution. Succeeds once per hold, and only if
+    /// the hold is approved with a signed receipt. `None` = not eligible
+    /// (unknown, not approved, unsigned, or already claimed).
+    pub fn claim_execution(
+        &self,
+        hold_id: &str,
+        worker_id: &str,
+    ) -> rusqlite::Result<Option<ExecutionRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let receipt: Option<String> = conn
+            .query_row(
+                "SELECT r.id FROM held_operations h
+                 JOIN receipts r ON r.action_id = h.action_id AND r.signature IS NOT NULL
+                 WHERE h.id = ?1 AND h.status = 'approved'",
+                params![hold_id],
+                |row| row.get(0),
+            )
+            .ok();
+        let Some(approval_receipt_id) = receipt else { return Ok(None) };
+        let execution_id = format!("exec_{}", Uuid::new_v4().simple());
+        let now = Utc::now().to_rfc3339();
+        let inserted = conn.execute(
+            "INSERT OR IGNORE INTO executions
+             (hold_id, execution_id, approval_receipt_id, worker_id, status, claimed_at)
+             VALUES (?1, ?2, ?3, ?4, 'claimed', ?5)",
+            params![hold_id, execution_id, approval_receipt_id, worker_id, now],
+        )?;
+        if inserted == 0 {
+            return Ok(None);
+        }
+        Ok(Some(ExecutionRecord {
+            hold_id: hold_id.to_string(),
+            execution_id,
+            approval_receipt_id,
+            worker_id: worker_id.to_string(),
+            status: "claimed".into(),
+            provider: None,
+            provider_message_id: None,
+            detail: None,
+            claimed_at: now,
+            finished_at: None,
+        }))
+    }
+
+    /// Record the outcome of a claimed execution. Only a `claimed` row can be
+    /// finished, and only once. Returns false if there was nothing to finish.
+    pub fn finish_execution(
+        &self,
+        hold_id: &str,
+        status: &str,
+        provider: Option<&str>,
+        provider_message_id: Option<&str>,
+        detail: Option<&str>,
+    ) -> rusqlite::Result<bool> {
+        let n = self.conn.lock().unwrap().execute(
+            "UPDATE executions SET status = ?2, provider = ?3, provider_message_id = ?4,
+             detail = ?5, finished_at = ?6 WHERE hold_id = ?1 AND status = 'claimed'",
+            params![hold_id, status, provider, provider_message_id, detail, Utc::now().to_rfc3339()],
+        )?;
+        Ok(n == 1)
+    }
+
+    pub fn get_execution(&self, hold_id: &str) -> rusqlite::Result<Option<ExecutionRecord>> {
+        self.conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT hold_id, execution_id, approval_receipt_id, worker_id, status, provider,
+                        provider_message_id, detail, claimed_at, finished_at
+                 FROM executions WHERE hold_id = ?1",
+                params![hold_id],
+                |row| {
+                    Ok(ExecutionRecord {
+                        hold_id: row.get(0)?,
+                        execution_id: row.get(1)?,
+                        approval_receipt_id: row.get(2)?,
+                        worker_id: row.get(3)?,
+                        status: row.get(4)?,
+                        provider: row.get(5)?,
+                        provider_message_id: row.get(6)?,
+                        detail: row.get(7)?,
+                        claimed_at: row.get(8)?,
+                        finished_at: row.get(9)?,
+                    })
+                },
+            )
+            .map(Some)
+            .or_else(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                e => Err(e),
+            })
     }
 
     /// Approve a held operation (called after WebAuthn ceremony in the TS surface).

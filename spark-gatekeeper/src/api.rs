@@ -3,6 +3,10 @@
 /// Routes:
 ///   POST /hold                   — queue an action-proposal.json for human approval
 ///   GET  /held                   — list pending held operations
+///   GET  /executions/pending     — approved + signed holds no executor has claimed
+///   POST /held/:id/claim         — an executor claims an approved hold (once)
+///   POST /held/:id/execution     — record sent / refused / failed for a claimed hold
+///   GET  /held/:id/execution     — the execution record
 ///   GET  /held/:id               — single held operation
 ///   GET  /receipts/:id           — fetch a signed GovernanceReceipt by id
 ///   POST /setup/challenge        — begin approver passkey registration
@@ -187,6 +191,9 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/held/:id/challenge", post(held_challenge))
         .route("/held/:id/approve", post(held_approve))
         .route("/held/:id/deny", post(held_deny))
+        .route("/executions/pending", get(executions_pending))
+        .route("/held/:id/claim", post(claim_execution))
+        .route("/held/:id/execution", post(finish_execution).get(get_execution))
         .with_state(state)
         .layer(CorsLayer::permissive())
 }
@@ -519,4 +526,81 @@ async fn held_deny(
     } else {
         Err(ApiError::NotFound)
     }
+}
+
+// ── Executions (approved holds → real actions, HM-3) ─────────────────────────
+
+#[derive(Deserialize)]
+pub struct ClaimRequest {
+    pub worker_id: String,
+}
+
+#[derive(Deserialize)]
+pub struct FinishRequest {
+    pub status: String,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub provider_message_id: Option<String>,
+    #[serde(default)]
+    pub detail: Option<String>,
+}
+
+async fn executions_pending(
+    State(state): State<Arc<AppState>>,
+) -> Result<impl IntoResponse, ApiError> {
+    Ok(Json(state.gatekeeper.hold_queue.approved_unexecuted()?))
+}
+
+/// 200 with the claimed record, or 409 if the hold isn't approved with a signed
+/// receipt or someone already claimed it. Nothing can execute without this.
+async fn claim_execution(
+    State(state): State<Arc<AppState>>,
+    Path(hold_id): Path<String>,
+    Json(req): Json<ClaimRequest>,
+) -> Result<Response, ApiError> {
+    if req.worker_id.trim().is_empty() {
+        return Err(ApiError::BadRequest("worker_id must not be empty".into()));
+    }
+    match state.gatekeeper.hold_queue.claim_execution(&hold_id, &req.worker_id)? {
+        Some(rec) => Ok(Json(rec).into_response()),
+        None => Ok((
+            StatusCode::CONFLICT,
+            "hold is not approved with a signed receipt, or is already claimed",
+        )
+            .into_response()),
+    }
+}
+
+async fn finish_execution(
+    State(state): State<Arc<AppState>>,
+    Path(hold_id): Path<String>,
+    Json(req): Json<FinishRequest>,
+) -> Result<Response, ApiError> {
+    if !crate::hold_queue::EXECUTION_FINAL_STATUSES.contains(&req.status.as_str()) {
+        return Err(ApiError::BadRequest("status must be sent, refused or failed".into()));
+    }
+    if req.status == "sent" && req.provider_message_id.as_deref().unwrap_or("").is_empty() {
+        return Err(ApiError::BadRequest("a sent execution needs the provider_message_id".into()));
+    }
+    let done = state.gatekeeper.hold_queue.finish_execution(
+        &hold_id,
+        &req.status,
+        req.provider.as_deref(),
+        req.provider_message_id.as_deref(),
+        req.detail.as_deref(),
+    )?;
+    if !done {
+        return Ok((StatusCode::CONFLICT, "no claimed execution for this hold").into_response());
+    }
+    let rec = state.gatekeeper.hold_queue.get_execution(&hold_id)?.ok_or(ApiError::NotFound)?;
+    Ok(Json(rec).into_response())
+}
+
+async fn get_execution(
+    State(state): State<Arc<AppState>>,
+    Path(hold_id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    let rec = state.gatekeeper.hold_queue.get_execution(&hold_id)?.ok_or(ApiError::NotFound)?;
+    Ok(Json(rec))
 }
