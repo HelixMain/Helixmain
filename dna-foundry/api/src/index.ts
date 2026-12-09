@@ -152,6 +152,7 @@ import {
 import { createHmac, randomUUID, randomBytes, timingSafeEqual } from "crypto";
 import { type FastifyRequest, type FastifyReply } from "fastify";
 import { lookupKey, ensureKeys, resetKeyCache, type KeyRecord } from "./services/apiKeys";
+import { startHoldExecutor } from "./services/holdExecutor";
 import {
   SESSION_COOKIE,
   CHALLENGE_COOKIE,
@@ -5788,6 +5789,9 @@ async function main() {
       }
     }
   }, 60_000);
+
+  // Approved holds → real actions (email only for now). Off unless HOLD_EXECUTOR=on.
+  startHoldExecutor(app.log);
 
   await loadSettings();
   await loadAllCompanyAi();
