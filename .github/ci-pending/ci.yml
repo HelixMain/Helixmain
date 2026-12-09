@@ -68,6 +68,27 @@ jobs:
           workspaces: spark-gatekeeper
       - run: cargo test --locked
 
+  api:
+    name: api (holdQueue unit + loopback test against the real gatekeeper)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spark-gatekeeper
+      - run: cargo build --locked
+        working-directory: spark-gatekeeper
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: dna-foundry/api/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: dna-foundry/api
+      - run: npm test
+        working-directory: dna-foundry/api
+
   typecheck:
     name: typecheck (${{ matrix.dir }})
     runs-on: ubuntu-latest
