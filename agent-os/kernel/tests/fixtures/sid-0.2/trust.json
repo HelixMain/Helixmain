@@ -39,6 +39,16 @@
           "not_before": "2026-01-01T00:00:00Z"
         }
       ]
+    },
+    "gix:9d1f4c2a7b3e5081": {
+      "keys": [
+        {
+          "kid": "gix-test-1",
+          "alg": "ed25519",
+          "public_key": "2e700dd8b12c2aa26764838a9829535069fb4711d433ae6fce7c7d3f5545c2c2",
+          "not_before": "2026-01-01T00:00:00Z"
+        }
+      ]
     }
   }
 }

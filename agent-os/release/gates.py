@@ -43,7 +43,7 @@ GATES = [
          "bootstrap, start, smoke, real work, backup, destroy the database, restore, prove nothing was lost, refuse a tampered backup"),
     gate("go-vulnerabilities", f"{ROOT}/gateway", ["bash", "-c", "govulncheck ./..."], ["govulncheck"], 300, "known vulnerabilities in the Go dependencies"),
     gate("sid-vectors", f"{SIBLINGS}/sid", ["bash", "-c", "python3 conformance/run_vectors_02.py && python3 conformance/run_vectors_qr.py"], ["python3"], 300,
-         "sid/0.2 (54) and helix-qr/1 (111) conformance vectors in the Python reference"),
+         "sid/0.2 (71) and helix-qr/1 (116) conformance vectors in the Python reference"),
     gate("sid-typescript", f"{SIBLINGS}/sid/implementations/typescript", ["npm", "test"], ["npm"], 600, "the TypeScript sid/0.2 and helix-qr/1 implementations agree"),
 ]
 

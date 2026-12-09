@@ -1,5 +1,6 @@
 //! The kernel's identity verifier against the shared sid/0.2 conformance
-//! vectors — the same 54 cases the Python and TypeScript implementations pass.
+//! vectors — the same 71 cases the Python and TypeScript implementations pass
+//! (unified sid/0.2, sid repo PR #3).
 
 use helix_kernel::identity::{verify_runtime, verify_sid, VerifyOptions};
 use serde_json::Value;
@@ -23,7 +24,7 @@ fn agrees_with_every_shared_vector() {
     let trust = load("trust.json");
     let vectors = load("vectors.json");
     let vectors = vectors["vectors"].as_array().unwrap();
-    assert_eq!(vectors.len(), 54);
+    assert_eq!(vectors.len(), 71);
     let mut failures = vec![];
     for v in vectors {
         let name = v["name"].as_str().unwrap();
@@ -36,7 +37,7 @@ fn agrees_with_every_shared_vector() {
         let result = if v["kind"] == "sid" {
             verify_sid(
                 &v["cert"],
-                &VerifyOptions { trust: anchors, previous: opt("previous"), head: opt("head"), legacy: opt("legacy") },
+                &VerifyOptions { trust: anchors, previous: opt("previous"), head: opt("head"), require_anchor: v["require_anchor"] == Value::Bool(true) },
             )
         } else {
             verify_runtime(&v["stmt"], &v["cert"], anchors, opt("now").and_then(Value::as_str), opt("head"))
@@ -59,9 +60,11 @@ fn agrees_with_every_shared_vector() {
                 problems.push(format!("no untrusted reason containing {want:?}; have {:?}", result.untrusted));
             }
         }
-        if let Some(want) = e.get("migration").and_then(Value::as_str) {
-            if result.migration.as_deref() != Some(want) {
-                problems.push(format!("migration {:?} want {want}", result.migration));
+        for (field, got) in [("chain", result.chain.clone().map(Value::String)), ("anchored", Some(Value::Bool(result.anchored)))] {
+            if let Some(want) = e.get(field) {
+                if got.as_ref().unwrap_or(&Value::Null) != want {
+                    problems.push(format!("{field} {:?} want {want}", got));
+                }
             }
         }
         if !problems.is_empty() {

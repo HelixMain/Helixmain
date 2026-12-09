@@ -1,4 +1,5 @@
-//! sid/0.2 identity verification — the kernel's own implementation.
+//! sid/0.1 and the unified sid/0.2 identity verification — the kernel's own
+//! implementation.
 //!
 //! The third implementation of the verifier (after Python and TypeScript in
 //! github.com/cryptonomicsed-byte/sid), kept rule for rule with
@@ -23,14 +24,18 @@ use crate::sigs;
 pub const FORMAT: &str = "sid/0.2";
 pub const RUNTIME_FORMAT: &str = "sid-runtime/0.2";
 pub const LEGACY_FORMAT: &str = "sid/0.1";
-const ACTING_KEYS: [&str; 6] = ["identity", "bindings", "capabilities", "memory", "lifecycle", "status"];
-const LEGACY_ACTING_KEYS: [&str; 5] = ["identity", "capabilities", "memory", "lifecycle", "status"];
+/// sid/0.1 acting keys.
+const ACTING_KEYS_0_1: [&str; 5] = ["identity", "capabilities", "memory", "lifecycle", "status"];
+/// Unified sid/0.2 adds `character`, `bindings` (hashed contact/payment references)
+/// and `keys` (typed public keys with proof of possession). Absent keys are skipped.
+const ACTING_KEYS_0_2: [&str; 8] =
+    ["identity", "capabilities", "memory", "lifecycle", "status", "character", "bindings", "keys"];
 const STATUSES: [&str; 4] = ["cast", "live", "suspended", "retired"];
 const UNHASHED: [&str; 2] = ["hash", "proof"];
 const ENDPOINT_TYPES: [&str; 6] = ["nostr", "meshenger-lan", "sip", "a2a", "mcp", "https"];
 const SECRET_KEYS: [&str; 6] = ["seed", "mnemonic", "private_key", "nsec", "secret", "secret_key"];
 
-fn binding_alg(kind: &str) -> Option<&'static str> {
+fn key_alg(kind: &str) -> Option<&'static str> {
     match kind {
         "nostr" => Some("bip340"),
         "meshenger" => Some("ed25519"),
@@ -38,7 +43,7 @@ fn binding_alg(kind: &str) -> Option<&'static str> {
     }
 }
 
-fn endpoint_binding(kind: &str) -> Option<&'static str> {
+fn endpoint_key_type(kind: &str) -> Option<&'static str> {
     match kind {
         "nostr" => Some("nostr"),
         "meshenger-lan" => Some("meshenger"),
@@ -51,7 +56,6 @@ struct Patterns {
     hex128: Regex,
     id: Regex,
     slug: Regex,
-    ns: Regex,
     time: Regex,
 }
 
@@ -63,7 +67,6 @@ fn patterns() -> &'static Patterns {
         hex128: Regex::new(r"^[0-9a-f]{128}$").unwrap(),
         id: Regex::new(r"^sid_[a-z0-9][a-z0-9-]*$").unwrap(),
         slug: Regex::new(r"^[a-z0-9][a-z0-9-]*$").unwrap(),
-        ns: Regex::new(r"^[a-z0-9][a-z0-9_.-]*$").unwrap(),
         time: Regex::new(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$").unwrap(),
     })
 }
@@ -74,8 +77,11 @@ pub struct Verdict {
     pub trusted: bool,
     pub errors: Vec<String>,
     pub untrusted: Vec<String>,
-    /// "verified" | "unchecked" | None
-    pub migration: Option<String>,
+    /// The chain link: None for v1, "verified" when the previous version was
+    /// supplied (and the link holds), "unchecked" when it was not supplied.
+    pub chain: Option<String>,
+    /// `time.anchored == true` on the document.
+    pub anchored: bool,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -85,7 +91,8 @@ pub struct VerifyOptions<'a> {
     pub previous: Option<&'a Value>,
     /// `{"version", "hash"}` of the newest version the caller knows.
     pub head: Option<&'a Value>,
-    pub legacy: Option<&'a Value>,
+    /// Treat an unanchored document as untrusted.
+    pub require_anchor: bool,
 }
 
 // ── small JSON helpers ───────────────────────────────────────────────────────
@@ -131,8 +138,9 @@ fn body(doc: &Value) -> Value {
 }
 
 pub fn acting_hash(cert: &Value) -> String {
+    let keys: &[&str] = if gstr(cert, "format") == Some(FORMAT) { &ACTING_KEYS_0_2 } else { &ACTING_KEYS_0_1 };
     let mut acting = Map::new();
-    for k in ACTING_KEYS {
+    for k in keys {
         if let Some(v) = get(cert, k) {
             acting.insert(k.to_string(), v.clone());
         }
@@ -147,15 +155,6 @@ pub fn sid_hash(doc: &Value) -> String {
 
 pub fn issue_message(format: &str, doc_hash: &str) -> String {
     format!("{format}\nissue\n{doc_hash}")
-}
-
-pub fn bind_message(sid_id: &str, binding: &Value) -> String {
-    let field = |k: &str| match get(binding, k) {
-        None | Some(Value::Null) => "None".to_string(),
-        Some(Value::String(s)) => s.clone(),
-        Some(other) => other.to_string(),
-    };
-    format!("{FORMAT}\nbind\n{sid_id}\n{}\n{}\n{}", field("id"), field("alg"), field("public_key"))
 }
 
 fn find_secrets(node: &Value, path: &str, out: &mut Vec<String>) {
@@ -175,6 +174,541 @@ fn find_secrets(node: &Value, path: &str, out: &mut Vec<String>) {
             }
         }
         _ => {}
+    }
+}
+
+// ── the certificate: structural rules (sid.py in the sid repo) ──────────────
+const SUPPORTED_PROFILES: [&str; 3] = ["eco", "studio/agency", "game/npc"];
+/// profile name -> the top-level fields that need it declared
+const PROFILE_FIELDS: [(&str, &[&str]); 3] =
+    [("eco", &["eco"]), ("studio/agency", &["studio"]), ("game/npc", &["npc"])];
+const CHARACTER_HASH_FIELDS: [&str; 2] = ["manifest_hash", "voice_profile_hash"];
+const BINDING_KINDS: [&str; 2] = ["contact", "payment"];
+/// sid/0.1 secret names (its check is shallow: genesis and identity only).
+const SECRETS_0_1: [&str; 5] = ["seed", "mnemonic", "private_key", "nsec", "secret"];
+
+/// The message a key signs to prove possession:
+/// `sid/0.2\nbind\n<sid id>\n<key id>\n<alg>\n<public_key>`.
+pub fn key_message(sid_id: &str, key: &Value) -> String {
+    let field = |k: &str| match get(key, k) {
+        // String(undefined) in TypeScript; JSON null also reads as missing there.
+        None | Some(Value::Null) => "undefined".to_string(),
+        Some(Value::String(s)) => s.clone(),
+        Some(other) => other.to_string(),
+    };
+    format!("{FORMAT}\nbind\n{sid_id}\n{}\n{}\n{}", field("id"), field("alg"), field("public_key"))
+}
+
+/// String(v) as TypeScript would print it, so messages match exactly.
+fn js_str(v: Option<&Value>) -> String {
+    match v {
+        None => "undefined".into(),
+        Some(Value::Null) => "null".into(),
+        Some(Value::Bool(b)) => b.to_string(),
+        Some(Value::String(s)) => s.clone(),
+        Some(other) => other.to_string(),
+    }
+}
+
+/// Every forbidden key name found anywhere inside a section (nested included).
+fn forbidden_leaves(v: &Value, out: &mut Vec<String>) {
+    match v {
+        Value::Array(items) => items.iter().for_each(|x| forbidden_leaves(x, out)),
+        Value::Object(map) => {
+            for (k, val) in map {
+                if SECRETS_0_1.contains(&k.as_str()) {
+                    out.push(k.clone());
+                } else {
+                    forbidden_leaves(val, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn validate_keys(sid_id: Option<&Value>, keys: &Value, errors: &mut Vec<String>) {
+    let p = patterns();
+    let Some(keys) = keys.as_array() else {
+        errors.push("keys must be an array".into());
+        return;
+    };
+    let sid_text = match sid_id {
+        None | Some(Value::Null) => "undefined".to_string(),
+        Some(Value::String(s)) => s.clone(),
+        Some(other) => other.to_string(),
+    };
+    let mut seen: HashSet<String> = HashSet::new();
+    for (i, k) in keys.iter().enumerate() {
+        let w = format!("keys[{i}]");
+        if !k.is_object() {
+            errors.push(format!("{w} must be an object"));
+            continue;
+        }
+        match gstr(k, "id").filter(|s| p.slug.is_match(s)) {
+            None => errors.push(format!("{w}.id must be a slug")),
+            Some(id) => {
+                if !seen.insert(id.to_string()) {
+                    errors.push(format!("{w}.id {id} is used twice"));
+                }
+            }
+        }
+        let t = gstr(k, "type");
+        if !t.map_or(false, |s| p.slug.is_match(s)) {
+            errors.push(format!("{w}.type must be a slug"));
+        }
+        let alg = gstr(k, "alg");
+        if !alg.map_or(false, |a| sigs::ALGS.contains(&a)) {
+            errors.push(format!("{w}.alg must be one of {}", sigs::ALGS.join("|")));
+        } else if let Some(required) = t.and_then(key_alg) {
+            if Some(required) != alg {
+                errors.push(format!("{w}: a {} key must use {required}", t.unwrap()));
+            }
+        }
+        if !is_hex64(get(k, "public_key")) {
+            errors.push(format!("{w}.public_key must be 64-hex"));
+        }
+        if !is_time(get(k, "added_at")) {
+            errors.push(format!("{w}.added_at must be RFC 3339 UTC"));
+        }
+        if let Some(purposes) = get(k, "purposes").filter(|v| !v.is_null()) {
+            if !purposes.as_array().map_or(false, |a| a.iter().all(Value::is_string)) {
+                errors.push(format!("{w}.purposes must be an array of strings"));
+            }
+        }
+        match gstr(k, "proof").filter(|s| p.hex128.is_match(s)) {
+            None => errors.push(format!("{w}.proof must be a 128-hex signature")),
+            Some(proof) => {
+                let alg_text = alg.unwrap_or("None");
+                let key_text = gstr(k, "public_key").unwrap_or("None");
+                if !sigs::verify(alg_text, key_text, &key_message(&sid_text, k), proof) {
+                    errors.push(format!("{w}: proof of possession does not verify"));
+                }
+            }
+        }
+    }
+}
+
+fn validate_character(c: &Value, errors: &mut Vec<String>) {
+    if !c.is_object() {
+        errors.push("character must be an object".into());
+        return;
+    }
+    if !is_int(get(c, "genome_version")) || int(get(c, "genome_version")).map_or(true, |n| n < 1) {
+        errors.push("character.genome_version must be a positive integer".into());
+    }
+    if !is_hex64(get(c, "genome_hash")) {
+        errors.push("character.genome_hash must be 64-hex".into());
+    }
+    for k in CHARACTER_HASH_FIELDS {
+        if let Some(v) = get(c, k).filter(|v| !v.is_null()) {
+            if !is_hex64(Some(v)) {
+                errors.push(format!("character.{k} must be 64-hex"));
+            }
+        }
+    }
+    if let Some(rb) = get(c, "renderer_bindings").filter(|v| !v.is_null()) {
+        match rb.as_object() {
+            None => errors.push("character.renderer_bindings must be an object".into()),
+            Some(m) => {
+                for (name, h) in m {
+                    if !is_hex64(Some(h)) {
+                        errors.push(format!("character.renderer_bindings.{name} must be 64-hex"));
+                    }
+                }
+            }
+        }
+    }
+    if let Some(v) = get(c, "reference_sheet_hashes") {
+        match v.as_array() {
+            None => errors.push("character.reference_sheet_hashes must be an array of 64-hex hashes".into()),
+            Some(items) => {
+                for (i, h) in items.iter().enumerate() {
+                    if !is_hex64(Some(h)) {
+                        errors.push(format!("character.reference_sheet_hashes[{i}] must be 64-hex"));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn validate_bindings(b: &Value, errors: &mut Vec<String>) {
+    let Some(map) = b.as_object() else {
+        errors.push("bindings must be an object".into());
+        return;
+    };
+    for kind in BINDING_KINDS {
+        let Some(refs) = map.get(kind) else { continue };
+        let Some(refs) = refs.as_array() else {
+            errors.push(format!("bindings.{kind} must be an array of binding references"));
+            continue;
+        };
+        for (i, r) in refs.iter().enumerate() {
+            if !r.is_object() {
+                errors.push(format!("bindings.{kind}[{i}] must be an object"));
+                continue;
+            }
+            if !nonempty_str(get(r, "kind")) {
+                errors.push(format!("bindings.{kind}[{i}].kind must be a non-empty string"));
+            }
+            if !is_hex64(get(r, "hash")) {
+                errors.push(format!("bindings.{kind}[{i}].hash must be 64-hex"));
+            }
+            if let Some(pv) = get(r, "provider").filter(|v| !v.is_null()) {
+                if !pv.is_string() {
+                    errors.push(format!("bindings.{kind}[{i}].provider must be a string"));
+                }
+            }
+        }
+    }
+}
+
+fn validate_profiles(cert: &Value, errors: &mut Vec<String>) {
+    let p = get(cert, "profiles");
+    if let Some(p) = p {
+        match p.as_object() {
+            None => errors.push("profiles must be an object".into()),
+            Some(m) => {
+                if m.is_empty() {
+                    errors.push("profiles must declare at least one profile".into());
+                }
+                for (name, decl) in m {
+                    if !SUPPORTED_PROFILES.contains(&name.as_str()) {
+                        errors.push(format!("unknown profile \"{name}\""));
+                        continue;
+                    }
+                    if !decl.is_object() || !nonempty_str(get(decl, "version")) {
+                        errors.push(format!("profiles.{name}.version is required"));
+                    }
+                }
+            }
+        }
+    }
+    for (profile, fields) in PROFILE_FIELDS {
+        let declared = p.and_then(|p| get(p, profile)).map_or(false, Value::is_object);
+        for field in fields {
+            if get(cert, field).is_some() && !declared {
+                errors.push(format!("profile-specific field \"{field}\" requires declared profile \"{profile}\""));
+            }
+        }
+    }
+}
+
+fn issuer_shape_ok(iss: Option<&Value>) -> bool {
+    iss.map_or(false, |i| i.is_object() && nonempty_str(get(i, "id")) && nonempty_str(get(i, "kid")))
+}
+
+fn proof_shape_ok(pr: Option<&Value>) -> bool {
+    let p = patterns();
+    pr.map_or(false, |pf| {
+        pf.is_object()
+            && gstr(pf, "alg").map_or(false, |a| sigs::ALGS.contains(&a))
+            && gstr(pf, "signature").map_or(false, |s| p.hex128.is_match(s))
+    })
+}
+
+/// Structural verification of a sid/0.1 or sid/0.2 certificate (well formed and
+/// internally consistent). Trust is decided by [`verify_sid`].
+fn structural(cert: &Value, previous: Option<&Value>) -> Vec<String> {
+    let mut errors: Vec<String> = vec![];
+    let p = patterns();
+    macro_rules! add {
+        ($($arg:tt)*) => { errors.push(format!($($arg)*)) };
+    }
+    let fmt = gstr(cert, "format");
+    let is_02 = fmt == Some(FORMAT);
+    let has_prev = previous.map_or(false, Value::is_object);
+
+    if !matches!(fmt, Some(FORMAT) | Some(LEGACY_FORMAT)) {
+        add!("format must be one of {LEGACY_FORMAT}, {FORMAT}");
+    }
+    if !gstr(cert, "id").map_or(false, |s| p.id.is_match(s)) {
+        add!("id must match sid_<slug>");
+    }
+    let version = int(get(cert, "version"));
+    if !is_int(get(cert, "version")) || version.map_or(true, |v| v < 1) {
+        add!("version must be an integer >= 1");
+    }
+    if !gstr(cert, "status").map_or(false, |s| STATUSES.contains(&s)) {
+        add!("status must be cast|live|suspended|retired");
+    }
+    if !nonempty_str(get(cert, "born_at")) {
+        add!("born_at is required");
+    }
+
+    match get(cert, "identity") {
+        Some(ident) if ident.is_object() => {
+            if gstr(ident, "type") != Some("agent") {
+                add!("identity.type must be \"agent\"");
+            }
+            // sid/0.1: the Odu fields are required. sid/0.2: optional, but
+            // all-or-nothing and still consistent.
+            let prim = get(ident, "odu_primary");
+            let sec = get(ident, "odu_secondary");
+            let odu_present = ["odu_primary", "odu_secondary", "odu_link"]
+                .iter()
+                .any(|k| get(ident, k).map_or(false, |v| !v.is_null()));
+            let in_range = |v: Option<&Value>| is_int(v) && int(v).map_or(false, |n| (0..=255).contains(&n));
+            if !is_02 || odu_present {
+                if !in_range(prim) {
+                    add!("identity.odu_primary must be 0-255");
+                }
+                if !in_range(sec) {
+                    add!("identity.odu_secondary must be 0-255");
+                }
+                if is_int(prim) && is_int(sec) {
+                    let expected = (int(prim).unwrap() << 8) | int(sec).unwrap();
+                    if int(get(ident, "odu_link")) != Some(expected) {
+                        add!("identity.odu_link {} != (odu_primary<<8|odu_secondary) {expected}", js_str(get(ident, "odu_link")));
+                    }
+                }
+            }
+            if let Some(cal) = get(ident, "calabash").filter(|v| !v.is_null()) {
+                if !cal.is_object() {
+                    add!("identity.calabash must be an object");
+                } else {
+                    if !["id", "top", "bottom"].iter().all(|k| is_int(get(cal, k))) {
+                        add!("identity.calabash id/top/bottom must be integers");
+                    } else if (int(get(cal, "id")), int(get(cal, "top")), int(get(cal, "bottom")))
+                        != (int(get(ident, "odu_link")), int(prim), int(sec))
+                    {
+                        add!(
+                            "identity.calabash {}/{}/{} disagrees with the Odu fields {}/{}/{}",
+                            int(get(cal, "id")).unwrap(), int(get(cal, "top")).unwrap(), int(get(cal, "bottom")).unwrap(),
+                            js_str(get(ident, "odu_link")), js_str(prim), js_str(sec)
+                        );
+                    }
+                    if !nonempty_str(get(cal, "vessel")) {
+                        add!("identity.calabash.vessel must name one of the 16 Action Vessels");
+                    }
+                }
+            }
+        }
+        _ => add!("identity is required"),
+    }
+
+    if is_02 {
+        if let Some(c) = get(cert, "character") {
+            validate_character(c, &mut errors);
+        }
+        if let Some(b) = get(cert, "bindings") {
+            validate_bindings(b, &mut errors);
+        }
+        validate_profiles(cert, &mut errors);
+        verify_02(cert, previous.filter(|v| v.is_object()), &mut errors);
+    } else if has_prev && gstr(previous.unwrap(), "format") == Some(FORMAT) {
+        add!("a sid/0.1 version cannot follow a sid/0.2 version");
+    }
+
+    match gstr(cert, "hash") {
+        Some(h) if p.hex64.is_match(h) => {
+            if sid_hash_for_format(cert) != h {
+                add!("hash does not match the canonical body");
+            }
+        }
+        _ => add!("hash must be 64-hex"),
+    }
+    match gstr(cert, "acting_hash") {
+        Some(a) if p.hex64.is_match(a) => {
+            if acting_hash(cert) != a {
+                add!("acting_hash does not match the acting keys");
+            }
+        }
+        _ => add!("acting_hash must be 64-hex"),
+    }
+
+    if version == Some(1) {
+        if get(cert, "previous_version").map_or(false, |v| !v.is_null()) {
+            add!("v1 must have previous_version = null");
+        }
+        if !matches!(get(cert, "previous_hash"), None | Some(Value::Null)) && gstr(cert, "previous_hash") != Some("none") {
+            add!("v1 must have previous_hash = \"none\"");
+        }
+    } else if let Some(v) = version {
+        if int(get(cert, "previous_version")) != Some(v - 1) {
+            add!("previous_version must be version - 1");
+        }
+        if !gstr(cert, "previous_hash").map_or(false, |h| p.hex64.is_match(h)) {
+            add!("previous_hash must be 64-hex for v>1");
+        }
+    }
+
+    if has_prev {
+        let prev = previous.unwrap();
+        if !same(get(cert, "previous_hash"), get(prev, "hash")) {
+            add!("previous_hash does not match the hash of the supplied previous version");
+        }
+        if version != Some(int(get(prev, "version")).unwrap_or(0) + 1) {
+            add!("version is not previous.version + 1");
+        }
+    }
+
+    let life = get(cert, "lifecycle");
+    if let Some(l) = life.filter(|l| l.is_object()) {
+        if let Some(state) = get(l, "state").filter(|s| !s.is_null()) {
+            if Some(state) != get(cert, "status") {
+                add!("lifecycle.state must equal status");
+            }
+        }
+    }
+
+    if let Some(t) = get(cert, "time").filter(|t| t.is_object()) {
+        if get(t, "anchored") == Some(&Value::Bool(true)) {
+            let proof_present = get(t, "ots_proof").map_or(false, |v| v.as_str().map_or(!v.is_null(), |s| !s.is_empty()));
+            if !proof_present {
+                add!("time.anchored = true requires time.ots_proof");
+            }
+            if gstr(t, "ots_status") != Some("complete") {
+                add!("time.anchored = true requires time.ots_status = \"complete\"");
+            }
+            if gstr(t, "clock_source") != Some("okf") {
+                add!("time.anchored = true requires time.clock_source = \"okf\"");
+            }
+        }
+        if let Some(cal) = get(t, "calendar").filter(|v| !v.is_null()) {
+            if !cal.is_object() {
+                add!("time.calendar must be an object");
+            } else {
+                for k in ["epoch", "cycle", "phase"] {
+                    if !int(get(cal, k)).map_or(false, |n| n >= 0) {
+                        add!("time.calendar.{k} must be a non-negative integer");
+                    }
+                }
+            }
+        }
+    }
+
+    for forbidden in SECRETS_0_1 {
+        for section in ["genesis", "identity"] {
+            if get(cert, section).and_then(Value::as_object).map_or(false, |m| m.contains_key(forbidden)) {
+                add!("{section} must not carry {forbidden}");
+            }
+        }
+    }
+    // sid/0.2: no key material anywhere in character or bindings either.
+    if is_02 {
+        for section in ["character", "bindings"] {
+            let mut leaves = vec![];
+            if let Some(v) = get(cert, section) {
+                forbidden_leaves(v, &mut leaves);
+            }
+            for leaf in leaves {
+                add!("{section} must not carry {leaf}");
+            }
+        }
+    }
+    errors
+}
+
+/// The structural rules sid/0.2 adds (only the shape of `issuer`/`proof`).
+fn verify_02(cert: &Value, previous: Option<&Value>, errors: &mut Vec<String>) {
+    let i = get(cert, "identity").filter(|i| i.is_object());
+    if let Some(i) = i {
+        if !nonempty_str(get(i, "name")) {
+            errors.push("identity.name is required".into());
+        }
+        if let Some(par) = get(i, "parent").filter(|v| !v.is_null()) {
+            if !par.as_str().map_or(false, |s| patterns().id.is_match(s)) {
+                errors.push("identity.parent must be a sid id or null".into());
+            }
+        }
+    }
+    if !is_time(get(cert, "born_at")) {
+        errors.push("born_at must be RFC 3339 UTC (YYYY-MM-DDTHH:MM:SSZ)".into());
+    }
+    if !is_time(get(cert, "updated")) {
+        errors.push("updated must be RFC 3339 UTC (YYYY-MM-DDTHH:MM:SSZ)".into());
+    } else if is_time(get(cert, "born_at")) && gstr(cert, "updated") < gstr(cert, "born_at") {
+        errors.push("updated must not be before born_at".into());
+    }
+
+    let life = get(cert, "lifecycle");
+    match life.filter(|l| l.is_object()) {
+        None => errors.push("lifecycle is required".into()),
+        Some(l) => {
+            if get(l, "state").is_none() {
+                errors.push("lifecycle.state is required".into());
+            }
+            let h = get(l, "history");
+            let bad = match h {
+                None => false,
+                Some(Value::Array(h)) => h.iter().any(|e| {
+                    !(e.is_object() && gstr(e, "state").map_or(false, |s| STATUSES.contains(&s)) && is_time(get(e, "at")))
+                }),
+                Some(_) => true,
+            };
+            if bad {
+                errors.push("lifecycle.history must be an array of {state, at}".into());
+            }
+        }
+    }
+
+    if get(cert, "issuer").is_some() || get(cert, "proof").is_some() {
+        let iss = get(cert, "issuer");
+        if !issuer_shape_ok(iss) {
+            errors.push("issuer must be {id, kid}".into());
+        }
+        if !proof_shape_ok(get(cert, "proof")) {
+            errors.push("proof must be {alg, signature} with a supported alg and a 128-hex signature".into());
+        }
+        if iss.map_or(false, Value::is_object) {
+            if let Some(ii) = i.and_then(|i| gstr(i, "issuer")).filter(|s| !s.is_empty()) {
+                if Some(ii) != gstr(iss.unwrap(), "id") {
+                    errors.push("identity.issuer must equal issuer.id when both are present".into());
+                }
+            }
+        }
+    }
+
+    if let Some(keys) = get(cert, "keys") {
+        validate_keys(get(cert, "id"), keys, errors);
+    }
+
+    let mut secrets = vec![];
+    find_secrets(&body(cert), "", &mut secrets);
+    for path in secrets {
+        errors.push(format!("{path} must not be present: a SID carries no secrets"));
+    }
+
+    if let Some(prev) = previous {
+        if !same(get(prev, "id"), get(cert, "id")) {
+            errors.push("id differs from the previous version".into());
+        }
+        if !same(get(prev, "born_at"), get(cert, "born_at")) {
+            errors.push("born_at differs from the previous version".into());
+        }
+        if gstr(prev, "status") == Some("retired") {
+            errors.push("the previous version is retired; nothing may follow it".into());
+        }
+        if get(prev, "issuer").map_or(false, Value::is_object) {
+            if !get(cert, "issuer").map_or(false, Value::is_object) {
+                errors.push("a signed chain cannot drop its issuer".into());
+            } else if !same(get(cert, "issuer").and_then(|i| get(i, "id")), get(prev, "issuer").and_then(|i| get(i, "id"))) {
+                errors.push("issuer.id differs from the previous version".into());
+            }
+        }
+        if is_time(get(prev, "updated")) && is_time(get(cert, "updated")) && gstr(cert, "updated") < gstr(prev, "updated") {
+            errors.push("updated is before the previous version's".into());
+        }
+        let hist = |d: &Value| -> Vec<Value> {
+            get(d, "lifecycle").and_then(|l| get(l, "history")).and_then(Value::as_array).cloned().unwrap_or_default()
+        };
+        let ph = hist(prev);
+        let ch = hist(cert);
+        if ph.len() > ch.len() || ph.iter().zip(ch.iter()).any(|(a, b)| a != b) {
+            errors.push("lifecycle.history does not extend the previous version's history".into());
+        }
+    }
+}
+
+/// sid.sid_hash: canonical hash, except that for sid/0.2 the issuer's `proof`
+/// is left out (it signs this hash).
+fn sid_hash_for_format(cert: &Value) -> String {
+    if gstr(cert, "format") == Some(FORMAT) && get(cert, "proof").is_some() {
+        hash_without(cert, &["hash", "proof"]).unwrap_or_default()
+    } else {
+        hash_without(cert, &["hash"]).unwrap_or_default()
     }
 }
 
@@ -286,267 +820,74 @@ pub fn check_signed_document(doc: &Value, trust: Option<&Value>) -> SignedCheck 
     out
 }
 
-// ── the certificate ──────────────────────────────────────────────────────────
+// ── the certificate: trust layer (trust.py in the sid repo) ─────────────────
+/// Verify a sid/0.1 or sid/0.2 certificate and decide whether it is trusted.
+///
+/// `ok`      no structural error, and the issuer signature verified if present.
+/// `trusted` `ok`, AND the issuer signature verified against a trust anchor the
+///           READER supplied, with a key that was valid when it signed, AND
+///           status is `live`, AND (if the reader knows the newest version)
+///           this is that version. The kernel acts only on `trusted`.
+/// A sid/0.1 document, or an unsigned sid/0.2 document, can be ok but never trusted.
 pub fn verify_sid(cert: &Value, opts: &VerifyOptions) -> Verdict {
     let mut errors: Vec<String> = vec![];
     let mut untrusted: Vec<String> = vec![];
-    let mut migration: Option<String> = None;
-    let p = patterns();
-    macro_rules! add {
-        ($($arg:tt)*) => { errors.push(format!($($arg)*)) };
-    }
     if !cert.is_object() {
         return Verdict { errors: vec!["not an object".into()], ..Default::default() };
     }
-
-    if gstr(cert, "format") != Some(FORMAT) {
-        add!("format must be {FORMAT}");
-    }
-    let sid_id = gstr(cert, "id");
-    if !sid_id.map_or(false, |s| p.id.is_match(s) && s.chars().count() <= 96) {
-        add!("id must match sid_<slug>");
-    }
-    let version = int(get(cert, "version"));
-    if !is_int(get(cert, "version")) || version.map_or(true, |v| v < 1) {
-        add!("version must be an integer >= 1");
-    }
-    if !gstr(cert, "status").map_or(false, |s| STATUSES.contains(&s)) {
-        add!("status must be cast|live|suspended|retired");
-    }
-    if !is_time(get(cert, "born_at")) {
-        add!("born_at must be RFC 3339 UTC (YYYY-MM-DDTHH:MM:SSZ)");
-    }
-    if !is_time(get(cert, "updated")) {
-        add!("updated must be RFC 3339 UTC (YYYY-MM-DDTHH:MM:SSZ)");
-    } else if is_time(get(cert, "born_at")) && gstr(cert, "updated") < gstr(cert, "born_at") {
-        add!("updated must not be before born_at");
-    }
-
-    match get(cert, "identity") {
-        Some(ident) if ident.is_object() => {
-            if !nonempty_str(get(ident, "name")) {
-                add!("identity.name is required");
-            }
-            if gstr(ident, "type") != Some("agent") {
-                add!("identity.type must be \"agent\"");
-            }
-            if let Some(parent) = get(ident, "parent").filter(|v| !v.is_null()) {
-                if !parent.as_str().map_or(false, |s| p.id.is_match(s)) {
-                    add!("identity.parent must be a sid id or null");
-                }
-            }
-        }
-        _ => add!("identity is required"),
-    }
-
-    // bindings: typed public keys, each proving possession of its key
-    let sid_text = sid_id.unwrap_or("None");
-    let empty = vec![];
-    let bindings: &Vec<Value> = match get(cert, "bindings") {
-        None => &empty,
-        Some(Value::Array(a)) => a,
-        Some(_) => {
-            add!("bindings must be an array");
-            &empty
-        }
-    };
-    let mut seen: HashSet<String> = HashSet::new();
-    for (i, b) in bindings.iter().enumerate() {
-        let w = format!("bindings[{i}]");
-        if !b.is_object() {
-            add!("{w} must be an object");
-            continue;
-        }
-        match gstr(b, "id").filter(|s| p.slug.is_match(s)) {
-            None => add!("{w}.id must be a slug"),
-            Some(id) => {
-                if !seen.insert(id.to_string()) {
-                    add!("{w}.id {id} is used twice");
-                }
-            }
-        }
-        let btype = gstr(b, "type");
-        if !btype.map_or(false, |s| p.slug.is_match(s)) {
-            add!("{w}.type must be a slug");
-        }
-        let alg = gstr(b, "alg").filter(|a| sigs::ALGS.contains(a));
-        match alg {
-            None => add!("{w}.alg must be one of {}", sigs::ALGS.join("|")),
-            Some(a) => {
-                if let Some(required) = btype.and_then(binding_alg) {
-                    if required != a {
-                        add!("{w}: a {} binding must use {required}", btype.unwrap());
-                    }
-                }
-            }
-        }
-        if !is_hex64(get(b, "public_key")) {
-            add!("{w}.public_key must be 64-hex");
-        }
-        if !is_time(get(b, "added_at")) {
-            add!("{w}.added_at must be RFC 3339 UTC");
-        }
-        match gstr(b, "proof").filter(|s| p.hex128.is_match(s)) {
-            None => add!("{w}.proof must be a 128-hex signature"),
-            Some(proof) => {
-                let alg_text = gstr(b, "alg").unwrap_or("None");
-                let key_text = gstr(b, "public_key").unwrap_or("None");
-                if !sigs::verify(alg_text, key_text, &bind_message(sid_text, b), proof) {
-                    add!("{w}: proof of possession does not verify");
-                }
-            }
+    let previous = opts.previous.filter(|v| v.is_object());
+    errors.extend(structural(cert, previous));
+    // A supplied previous version must itself be intact, or the link proves nothing.
+    if let Some(prev) = previous {
+        if gstr(prev, "hash") != Some(sid_hash_for_format(prev).as_str()) {
+            errors.push("the supplied previous version does not match its own hash".into());
         }
     }
 
-    match get(cert, "extensions") {
-        None | Some(Value::Null) => {}
-        Some(Value::Object(ext)) => {
-            for (ns, val) in ext {
-                if !p.ns.is_match(ns) || !val.is_object() {
-                    add!("extensions.{ns} must be a namespaced object");
-                }
-            }
-        }
-        Some(_) => add!("extensions must be an object"),
-    }
-
-    match gstr(cert, "hash") {
-        Some(h) if p.hex64.is_match(h) => {
-            if sid_hash(cert) != h {
-                add!("hash does not match the canonical body");
-            }
-        }
-        _ => add!("hash must be 64-hex"),
-    }
-    match gstr(cert, "acting_hash") {
-        Some(a) if p.hex64.is_match(a) => {
-            if acting_hash(cert) != a {
-                add!("acting_hash does not match the acting keys");
-            }
-        }
-        _ => add!("acting_hash must be 64-hex"),
-    }
-
-    if version == Some(1) {
-        if get(cert, "previous_version").map_or(false, |v| !v.is_null()) {
-            add!("v1 must have previous_version = null");
-        }
-        if !matches!(get(cert, "previous_hash"), None | Some(Value::Null)) && gstr(cert, "previous_hash") != Some("none") {
-            add!("v1 must have previous_hash = \"none\"");
-        }
-    } else if let Some(v) = version {
-        if int(get(cert, "previous_version")) != Some(v - 1) {
-            add!("previous_version must be version - 1");
-        }
-        if !gstr(cert, "previous_hash").map_or(false, |h| p.hex64.is_match(h)) {
-            add!("previous_hash must be 64-hex for v>1");
-        }
-    }
-
-    let mut history: Vec<Value> = vec![];
-    match get(cert, "lifecycle") {
-        Some(life) if life.is_object() => {
-            if gstr(life, "state") != gstr(cert, "status") {
-                add!("lifecycle.state must equal status");
-            }
-            match get(life, "history") {
-                None => {}
-                Some(Value::Array(h)) => {
-                    let valid = h.iter().all(|e| {
-                        e.is_object()
-                            && gstr(e, "state").map_or(false, |s| STATUSES.contains(&s))
-                            && is_time(get(e, "at"))
-                    });
-                    if valid {
-                        history = h.clone();
-                    } else {
-                        add!("lifecycle.history must be an array of {{state, at}}");
-                    }
-                }
-                Some(_) => add!("lifecycle.history must be an array of {{state, at}}"),
-            }
-        }
-        _ => add!("lifecycle is required"),
-    }
-
-    if let Some(prev) = opts.previous.filter(|v| v.is_object()) {
-        if !same(get(cert, "previous_hash"), get(prev, "hash")) {
-            add!("previous_hash does not match the hash of the supplied previous version");
-        }
-        if version != Some(int(get(prev, "version")).unwrap_or(0) + 1) {
-            add!("version is not previous.version + 1");
-        }
-        if !same(get(cert, "id"), get(prev, "id")) {
-            add!("id differs from the previous version");
-        }
-        if !same(get(cert, "born_at"), get(prev, "born_at")) {
-            add!("born_at differs from the previous version");
-        }
-        let issuer_of = |d: &Value| get(d, "issuer").and_then(|i| get(i, "id")).cloned();
-        if issuer_of(cert) != issuer_of(prev) {
-            add!("issuer.id differs from the previous version");
-        }
-        if gstr(prev, "status") == Some("retired") {
-            add!("the previous version is retired; no further versions are allowed");
-        }
-        if is_time(get(cert, "updated")) && is_time(get(prev, "updated")) && gstr(cert, "updated") < gstr(prev, "updated") {
-            add!("updated is earlier than the previous version");
-        }
-        if let Some(prev_history) = get(prev, "lifecycle").and_then(|l| get(l, "history")).and_then(Value::as_array) {
-            if history.len() < prev_history.len() || history[..prev_history.len()] != prev_history[..] {
-                add!("lifecycle.history does not extend the previous version's history");
-            }
-        }
-    }
-
-    let mut secrets = vec![];
-    find_secrets(&body(cert), "", &mut secrets);
-    for path in secrets {
-        add!("{path} must not be present: certificates carry no secrets");
-    }
-
-    let issuer = issuer_check(cert, opts.trust, get(cert, "updated"));
-    errors.extend(issuer.errors);
-    untrusted.extend(issuer.untrusted);
-
-    if let Some(migrated) = get(cert, "provenance").and_then(|p| get(p, "migrated_from")).filter(|v| !v.is_null()) {
-        let well_formed = migrated.is_object()
-            && gstr(migrated, "format") == Some(LEGACY_FORMAT)
-            && get(migrated, "id").map_or(false, Value::is_string)
-            && is_int(get(migrated, "version"))
-            && is_hex64(get(migrated, "hash"));
-        if !well_formed {
-            add!("provenance.migrated_from must be {{format: sid/0.1, id, version, hash}}");
-        } else if let Some(legacy) = opts.legacy.filter(|v| !v.is_null()) {
-            let old = verify_legacy(legacy, None);
-            if !old.ok {
-                let first: Vec<&str> = old.errors.iter().take(2).map(String::as_str).collect();
-                add!("the supplied sid/0.1 certificate does not verify: {}", first.join("; "));
-            } else if !(same(get(legacy, "id"), get(migrated, "id"))
-                && same(get(legacy, "version"), get(migrated, "version"))
-                && same(get(legacy, "hash"), get(migrated, "hash")))
-            {
-                add!("provenance.migrated_from does not match the supplied sid/0.1 certificate");
-            } else {
-                migration = Some("verified".into());
-            }
+    let mut verified = false;
+    let fmt = gstr(cert, "format");
+    if fmt == Some(LEGACY_FORMAT) {
+        untrusted.push("sid/0.1 has no issuer signature".into());
+    } else if fmt == Some(FORMAT) {
+        if get(cert, "issuer").is_none() && get(cert, "proof").is_none() {
+            untrusted.push("not signed by an issuer".into());
         } else {
-            migration = Some("unchecked".into());
+            let r = issuer_check(cert, opts.trust, get(cert, "updated"));
+            for x in r.errors {
+                if !errors.contains(&x) {
+                    errors.push(x);
+                }
+            }
+            untrusted.extend(r.untrusted);
+            verified = r.verified;
         }
     }
-
     if gstr(cert, "status") != Some("live") {
-        untrusted.push(format!("status is {}, not live", gstr(cert, "status").unwrap_or("None")));
+        untrusted.push(format!("status is {}, not live", js_str(get(cert, "status"))));
     }
     if let Some(head) = opts.head.filter(|h| h.is_object()) {
         if !(same(get(head, "version"), get(cert, "version")) && same(get(head, "hash"), get(cert, "hash"))) {
             untrusted.push("a newer version of this certificate is known".into());
         }
     }
+    let anchored = get(cert, "time").and_then(|t| get(t, "anchored")) == Some(&Value::Bool(true));
+    if opts.require_anchor && !anchored {
+        untrusted.push("not anchored (time.anchored is not true)".into());
+    }
+    let mut chain: Option<String> = if int(get(cert, "version")) == Some(1) && is_int(get(cert, "version")) {
+        None
+    } else if previous.is_some() {
+        Some("verified".into())
+    } else {
+        Some("unchecked".into())
+    };
 
     let ok = errors.is_empty();
-    let trusted = ok && issuer.verified && untrusted.is_empty();
-    Verdict { ok, trusted, errors, untrusted, migration }
+    if !ok && chain.as_deref() == Some("verified") {
+        chain = None;
+    }
+    let trusted = ok && verified && untrusted.is_empty();
+    Verdict { ok, trusted, errors, untrusted, chain, anchored }
 }
 
 // ── runtime statement ────────────────────────────────────────────────────────
@@ -584,12 +925,19 @@ pub fn verify_runtime(stmt: &Value, cert: &Value, trust: Option<&Value>, now: Op
     } else if gstr(stmt, "expires_at") <= gstr(stmt, "issued_at") {
         add!("expires_at must be after issued_at");
     }
-    let issuer_of = |d: &Value| get(d, "issuer").and_then(|i| get(i, "id")).cloned();
-    if issuer_of(stmt) != issuer_of(cert) {
+    if let Some(tenant) = get(stmt, "tenant").filter(|v| !v.is_null()) {
+        if !nonempty_str(Some(tenant)) {
+            add!("tenant must be a non-empty string or null");
+        }
+    }
+    if !get(cert, "issuer").map_or(false, Value::is_object)
+        || !get(stmt, "issuer").map_or(false, Value::is_object)
+        || !same(get(stmt, "issuer").and_then(|i| get(i, "id")), get(cert, "issuer").and_then(|i| get(i, "id")))
+    {
         add!("a runtime statement must be signed by the certificate's issuer");
     }
 
-    let by_id: std::collections::HashMap<&str, &Value> = get(cert, "bindings")
+    let by_id: std::collections::HashMap<&str, &Value> = get(cert, "keys")
         .and_then(Value::as_array)
         .map(|a| a.iter().filter_map(|b| gstr(b, "id").map(|id| (id, b))).collect())
         .unwrap_or_default();
@@ -605,19 +953,19 @@ pub fn verify_runtime(stmt: &Value, cert: &Value, trust: Option<&Value>, now: Op
                     continue;
                 }
                 let etype = etype.unwrap();
-                let reference = get(ep, "binding").filter(|v| !v.is_null());
-                let needs = endpoint_binding(etype);
+                let reference = get(ep, "key").filter(|v| !v.is_null());
+                let needs = endpoint_key_type(etype);
                 if let (Some(n), None) = (needs, reference) {
-                    add!("{w}: a {etype} endpoint must name a {n} binding");
+                    add!("{w}: a {etype} endpoint must name a {n} key");
                 }
                 if let Some(r) = reference {
                     let rname = r.as_str().unwrap_or("");
                     match by_id.get(rname) {
-                        None => add!("{w}: binding {} is not in the certificate", r.as_str().map(String::from).unwrap_or_else(|| r.to_string())),
+                        None => add!("{w}: key {} is not in the certificate", js_str(Some(r))),
                         Some(bound) => {
                             if let Some(n) = needs {
                                 if gstr(bound, "type") != Some(n) {
-                                    add!("{w}: a {etype} endpoint cannot use a {} binding", gstr(bound, "type").unwrap_or("None"));
+                                    add!("{w}: a {etype} endpoint cannot use a {} key", js_str(get(bound, "type")));
                                 }
                             }
                         }
@@ -679,171 +1027,7 @@ pub fn verify_runtime(stmt: &Value, cert: &Value, trust: Option<&Value>, now: Op
 
     let ok = errors.is_empty();
     let trusted = ok && issuer.verified && untrusted.is_empty();
-    Verdict { ok, trusted, errors, untrusted, migration: None }
-}
-
-// ── sid/0.1 (legacy) ─────────────────────────────────────────────────────────
-fn legacy_acting_hash(cert: &Value) -> String {
-    let mut acting = Map::new();
-    for k in LEGACY_ACTING_KEYS {
-        if let Some(v) = get(cert, k) {
-            acting.insert(k.to_string(), v.clone());
-        }
-    }
-    sha256_hex(&canonical_json(&Value::Object(acting)).unwrap_or_default())
-}
-
-/// sid/0.1 verification, used only to check the source of a migration. sid/0.1
-/// carries no issuer signature, so nothing here ever makes a document trusted.
-pub fn verify_legacy(cert: &Value, previous: Option<&Value>) -> Verdict {
-    let mut errors: Vec<String> = vec![];
-    let p = patterns();
-    macro_rules! add {
-        ($($arg:tt)*) => { errors.push(format!($($arg)*)) };
-    }
-    if !cert.is_object() {
-        return Verdict { errors: vec!["not an object".into()], ..Default::default() };
-    }
-    if gstr(cert, "format") != Some(LEGACY_FORMAT) {
-        add!("format must be {LEGACY_FORMAT}");
-    }
-    if !gstr(cert, "id").map_or(false, |s| p.id.is_match(s)) {
-        add!("id must match sid_<slug>");
-    }
-    let version = int(get(cert, "version"));
-    if !is_int(get(cert, "version")) || version.map_or(true, |v| v < 1) {
-        add!("version must be an integer >= 1");
-    }
-    if !gstr(cert, "status").map_or(false, |s| STATUSES.contains(&s)) {
-        add!("status must be cast|live|suspended|retired");
-    }
-    if !nonempty_str(get(cert, "born_at")) {
-        add!("born_at is required");
-    }
-
-    match get(cert, "identity") {
-        Some(ident) if ident.is_object() => {
-            if gstr(ident, "type") != Some("agent") {
-                add!("identity.type must be \"agent\"");
-            }
-            let primary = int(get(ident, "odu_primary"));
-            let secondary = int(get(ident, "odu_secondary"));
-            let in_range = |v: Option<i64>| v.map_or(false, |n| (0..=255).contains(&n));
-            if !in_range(primary) {
-                add!("identity.odu_primary must be 0-255");
-            }
-            if !in_range(secondary) {
-                add!("identity.odu_secondary must be 0-255");
-            }
-            if let (Some(a), Some(b)) = (primary, secondary) {
-                let expected = (a << 8) | b;
-                if int(get(ident, "odu_link")) != Some(expected) {
-                    add!("identity.odu_link does not match (odu_primary<<8|odu_secondary) {expected}");
-                }
-            }
-            if let Some(cal) = get(ident, "calabash").filter(|v| !v.is_null()) {
-                if !cal.is_object() {
-                    add!("identity.calabash must be an object");
-                } else {
-                    let ints = ["id", "top", "bottom"].iter().all(|k| is_int(get(cal, k)));
-                    if !ints {
-                        add!("identity.calabash id/top/bottom must be integers");
-                    } else if (int(get(cal, "id")), int(get(cal, "top")), int(get(cal, "bottom")))
-                        != (int(get(ident, "odu_link")), primary, secondary)
-                    {
-                        add!("identity.calabash disagrees with the Odu fields");
-                    }
-                    if !nonempty_str(get(cal, "vessel")) {
-                        add!("identity.calabash.vessel must name one of the 16 Action Vessels");
-                    }
-                }
-            }
-        }
-        _ => add!("identity is required"),
-    }
-
-    match gstr(cert, "hash") {
-        Some(h) if p.hex64.is_match(h) => {
-            if hash_without(cert, &["hash"]).unwrap_or_default() != h {
-                add!("hash does not match the canonical body");
-            }
-        }
-        _ => add!("hash must be 64-hex"),
-    }
-    match gstr(cert, "acting_hash") {
-        Some(a) if p.hex64.is_match(a) => {
-            if legacy_acting_hash(cert) != a {
-                add!("acting_hash does not match the acting keys");
-            }
-        }
-        _ => add!("acting_hash must be 64-hex"),
-    }
-
-    if version == Some(1) {
-        if get(cert, "previous_version").map_or(false, |v| !v.is_null()) {
-            add!("v1 must have previous_version = null");
-        }
-        if !matches!(get(cert, "previous_hash"), None | Some(Value::Null)) && gstr(cert, "previous_hash") != Some("none") {
-            add!("v1 must have previous_hash = \"none\"");
-        }
-    } else if let Some(v) = version {
-        if int(get(cert, "previous_version")) != Some(v - 1) {
-            add!("previous_version must be version - 1");
-        }
-        if !gstr(cert, "previous_hash").map_or(false, |h| p.hex64.is_match(h)) {
-            add!("previous_hash must be 64-hex for v>1");
-        }
-    }
-    if let Some(prev) = previous {
-        if !same(get(cert, "previous_hash"), get(prev, "hash")) {
-            add!("previous_hash does not match the hash of the supplied previous version");
-        }
-        if version != Some(int(get(prev, "version")).unwrap_or(0) + 1) {
-            add!("version is not previous.version + 1");
-        }
-    }
-    if let Some(life) = get(cert, "lifecycle").filter(|l| l.is_object()) {
-        if let Some(state) = get(life, "state").filter(|s| !s.is_null()) {
-            if Some(state) != get(cert, "status") {
-                add!("lifecycle.state must equal status");
-            }
-        }
-    }
-    if let Some(t) = get(cert, "time").filter(|t| t.is_object()) {
-        if get(t, "anchored") == Some(&Value::Bool(true)) {
-            let proof_present = get(t, "ots_proof").map_or(false, |v| v.as_str().map_or(!v.is_null(), |s| !s.is_empty()));
-            if !proof_present {
-                add!("time.anchored = true requires time.ots_proof");
-            }
-            if gstr(t, "ots_status") != Some("complete") {
-                add!("time.anchored = true requires time.ots_status = \"complete\"");
-            }
-            if gstr(t, "clock_source") != Some("okf") {
-                add!("time.anchored = true requires time.clock_source = \"okf\"");
-            }
-        }
-        if let Some(cal) = get(t, "calendar").filter(|v| !v.is_null()) {
-            if !cal.is_object() {
-                add!("time.calendar must be an object");
-            } else {
-                for k in ["epoch", "cycle", "phase"] {
-                    if !int(get(cal, k)).map_or(false, |n| n >= 0) {
-                        add!("time.calendar.{k} must be a non-negative integer");
-                    }
-                }
-            }
-        }
-    }
-    for forbidden in SECRET_KEYS.iter().take(5) {
-        for section in ["genesis", "identity"] {
-            if get(cert, section).map_or(false, |s| s.as_object().map_or(false, |m| m.contains_key(*forbidden))) {
-                add!("{section} must not carry {forbidden}");
-            }
-        }
-    }
-    let ok = errors.is_empty();
-    // sid/0.1 has no issuer signature: never trusted.
-    Verdict { ok, trusted: false, errors, untrusted: vec![], migration: None }
+    Verdict { ok, trusted, errors, untrusted, ..Default::default() }
 }
 
 /// A fixed example used by documentation and tests.

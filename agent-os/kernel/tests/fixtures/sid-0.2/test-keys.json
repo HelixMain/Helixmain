@@ -1,5 +1,5 @@
 {
-  "note": "PUBLIC TEST KEYS for the conformance suite. Never trust them.",
+  "note": "PUBLIC TEST KEYS for the conformance suite, derived from public labels (sha256('sid/0.2 test key: <label>')). Anyone can sign with them. Never trust them.",
   "keys": {
     "issuer-root": {
       "alg": "ed25519",
@@ -25,6 +25,11 @@
       "alg": "bip340",
       "secret": "9ff2e206df7c6b563949ff7662be0aeae45e2a6ff0e9abb3a641ed22a2f91cf6",
       "public_key": "9f29fbee16e5205189e19470397e2dc9d24c4280d84ccbd491b3f20da4abb6bc"
+    },
+    "issuer-gix-test": {
+      "alg": "ed25519",
+      "secret": "1c242b8ff0d555a64d4672719f6ae2d92c0c91a284595038cbeffbc932f6fc45",
+      "public_key": "2e700dd8b12c2aa26764838a9829535069fb4711d433ae6fce7c7d3f5545c2c2"
     },
     "attacker": {
       "alg": "ed25519",

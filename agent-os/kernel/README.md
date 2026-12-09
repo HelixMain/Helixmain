@@ -23,7 +23,7 @@ audited in a hash chain; see *Audit*.
 | Rule | Where it is tested |
 |---|---|
 | An agent acts only if its **sid/0.2 identity verifies under a trust anchor the kernel was configured with**, is `live`, and **declares the capability** (the runtime statement can narrow it). Re-checked at *every* effect boundary, so a suspension, an expired runtime, or a compromised issuer key stops the agent at once. | `kernel_flow.rs` |
-| The kernel's own implementation of the identity verifier agrees with the Python and TypeScript ones on **all 54 shared vectors**. | `identity_vectors.rs` |
+| The kernel's own implementation of the identity verifier agrees with the Python and TypeScript ones on **all 71 shared vectors** (unified sid/0.2, sid PR #3 branch). | `identity_vectors.rs` |
 | A **client-supplied tenant never overrides the authenticated one**; an agent principal can act only as itself; an id from another tenant does not exist. | `kernel_flow.rs` |
 | **Policy is asked, then the kernel applies its own invariants**, which can only make a decision stricter: money above `auto_allow_max_amount_minor` (default 0) and high-risk actions always need a person, whatever policy says. | `kernel_flow.rs` |
 | **Fail closed:** policy unreachable, slow, erroring, non-JSON, or answering with an unknown decision ⇒ DENY. | `policy_and_grpc.rs` |

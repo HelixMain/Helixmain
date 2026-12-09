@@ -50,18 +50,21 @@ var (
 	resKeys = setOf("format", "reference_hash", "resolver", "status", "superseded_by", "issued_at", "fresh_until",
 		"certificate", "runtime", "card", "issuer", "hash", "proof")
 
-	label     = `[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?`
-	hostRe    = regexp.MustCompile(`^(?:` + label + `\.)+(?:[a-z][a-z0-9-]{0,61}[a-z0-9]|[a-z])$`)
-	originRe  = regexp.MustCompile(`^https://([A-Za-z0-9.-]+)(?::([0-9]{1,5}))?$`)
-	wireRe    = regexp.MustCompile(`^(https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?)/q/([A-Za-z0-9_-]+)$`)
-	nonceRe   = regexp.MustCompile(`^[A-Za-z0-9_-]{22}$`)
-	hex64     = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	hex128    = regexp.MustCompile(`^[0-9a-f]{128}$`)
-	slugRe    = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]*$`)
-	sidRe     = regexp.MustCompile(`^sid_[a-z0-9][a-z0-9-]*$`)
-	timeRe    = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$`)
-	privateSx = []string{".local", ".localhost", ".internal", ".lan", ".home", ".home.arpa", ".corp", ".intranet", ".private", ".localdomain"}
-	secretKey = setOf("seed", "mnemonic", "private_key", "nsec", "secret", "secret_key")
+	label    = `[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?`
+	hostRe   = regexp.MustCompile(`^(?:` + label + `\.)+(?:[a-z][a-z0-9-]{0,61}[a-z0-9]|[a-z])$`)
+	originRe = regexp.MustCompile(`^https://([A-Za-z0-9.-]+)(?::([0-9]{1,5}))?$`)
+	wireRe   = regexp.MustCompile(`^(https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?)/q/([A-Za-z0-9_-]+)$`)
+	nonceRe  = regexp.MustCompile(`^[A-Za-z0-9_-]{22}$`)
+	hex64    = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	hex128   = regexp.MustCompile(`^[0-9a-f]{128}$`)
+	// A business card id (card-protocol requires the dna_ prefix).
+	cardIDRe = regexp.MustCompile(`^dna_[a-z0-9][a-z0-9_.-]*$`)
+	// The business-card formats a QR card link may name (card-protocol).
+	cardFormats = setOf("business-card/0.1", "business-card/0.2")
+	sidRe       = regexp.MustCompile(`^sid_[a-z0-9][a-z0-9-]*$`)
+	timeRe      = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$`)
+	privateSx   = []string{".local", ".localhost", ".internal", ".lan", ".home", ".home.arpa", ".corp", ".intranet", ".private", ".localdomain"}
+	secretKey   = setOf("seed", "mnemonic", "private_key", "nsec", "secret", "secret_key")
 )
 
 func setOf(items ...string) map[string]bool {
@@ -363,8 +366,9 @@ func VerifyReference(subject string, trust *Trust, now string) (*Reference, *Ver
 		c, isObj := card.(map[string]any)
 		id, _ := str(c, "id")
 		h, _ := str(c, "hash")
-		if !(isObj && len(c) == 2 && slugRe.MatchString(id) && hex64.MatchString(h)) {
-			v.errf("card must be {id, hash}")
+		f, _ := str(c, "format")
+		if !(isObj && len(c) == 3 && cardIDRe.MatchString(id) && hex64.MatchString(h) && cardFormats[f]) {
+			v.errf("card must be {id, hash, format}: a dna_ id, a 64-hex hash and a business-card format")
 		}
 	}
 	if k, _ := doc["kind"].(string); k == "business" && (!hasCard || card == nil) {
