@@ -1,0 +1,89 @@
+# Baseline CI for helixmain (HM-1).
+# Runs every suite that exists on main today. No secrets are used and nothing
+# is deployed or sent from here.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  compiler:
+    name: compiler (npm test)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: dna-foundry/compiler
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: dna-foundry/compiler/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+
+  mcp:
+    name: mcp (node --test)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: dna-foundry/mcp
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm test
+
+  swarm:
+    name: swarm (pytest)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: dna-foundry/swarm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv run --python 3.12 --extra dev pytest -q
+
+  gatekeeper:
+    name: spark-gatekeeper (cargo test)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: spark-gatekeeper
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spark-gatekeeper
+      - run: cargo test --locked
+
+  typecheck:
+    name: typecheck (${{ matrix.dir }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        dir: [dna-foundry/api, dashboard, spark-approval]
+    defaults:
+      run:
+        working-directory: ${{ matrix.dir }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ${{ matrix.dir }}/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npx tsc --noEmit -p .
