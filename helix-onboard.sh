@@ -15,9 +15,9 @@
 #   status  [--id <slug>]
 #   qr      --id <slug>
 #
-# The card JSON is the source of truth: create/update author it via
-# infra/build-card.py, then the DNA compiler (dna-foundry/compiler) derives
-# CARD.md and every artifact. There is no second compiler.
+# CARD.md is the canonical company card. On create, onboarding sends the initial
+# fields through the compiler; every later update starts by verifying and
+# parsing CARD.md. card.json is a compiler-produced machine view for consumers.
 set -euo pipefail
 
 VPS="hostinger"
@@ -140,16 +140,15 @@ PYEOF
 }
 
 # ── Card authoring + compilation ──────────────────────────────────────────────
-# The card JSON is the source of truth. build_card_json authors it — the one job
-# onboarding owns. compile_card hands that card to the ONE compiler
-# (dna-foundry/compiler), which derives CARD.md and every artifact from it.
-# Nothing here reimplements the compiler; nothing here fabricates a hash.
+# build_card_json creates the first compiler input, or applies supplied fields
+# to a JSON view parsed from CARD.md. compile_card is the only compiler and
+# refreshes all machine artifacts from the verified card.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BUILD_CARD="${SCRIPT_DIR}/infra/build-card.py"
 
-# Author card.json from operator input. On update, pass the existing card.json
-# path as the 16th argument; any field left empty keeps its current value.
+# Build a compiler input from operator input plus an existing verified card
+# view. On update the view is parsed from CARD.md, never read from card.json.
 build_card_json() {
   local id="$1" org_id="$2" name="$3" type="$4"
   local location="$5" phone="$6" hours="$7" pitch="$8"
@@ -174,10 +173,9 @@ build_card_json() {
     || die "failed to write ${card_dir}/card.json"
 }
 
-# Compile the authored card with the canonical compiler, verify the emitted
-# CARD.md (hash + acting_hash), then copy the compiler's REAL hashes into
-# card.json so JSON consumers (spark-gate's acting_hash pin, agentCompiler's
-# hash snip) never see a fabricated zero again.
+# Compile the input with the canonical compiler, verify CARD.md, then replace
+# card.json with the compiler's verified parse of that CARD.md. Thus JSON is a
+# derived cache and cannot drift from the card agents read.
 compile_card() {
   local id="$1"
   local card_dir="${HELIX_DIR}/${id}"
@@ -188,21 +186,9 @@ compile_card() {
     [ -d node_modules ] || { echo 'ERROR: no node_modules in ${COMPILER} — run npm ci there' >&2; exit 1; }
     node dist/cli.js --card '${card_dir}/card.json' --out '${card_dir}'
     node dist/cli.js --verify-md --md '${card_dir}/CARD.md'
+    node dist/cli.js --parse-md --md '${card_dir}/CARD.md' > '${card_dir}/card.json.tmp'
+    mv '${card_dir}/card.json.tmp' '${card_dir}/card.json'
   " || die "compile or verify failed for ${id}"
-
-  ssh "$VPS" python3 - "'${card_dir}'" << 'PYEOF' || die "could not fold hashes into card.json for ${id}"
-import json, re, sys
-card_dir = sys.argv[1]
-md = open(f"{card_dir}/CARD.md").read()
-def fm(key):
-    m = re.search(rf"^{key}:\s*(?:sha256:)?([0-9a-f]{{64}})\s*$", md, re.M)
-    return m.group(1) if m else ""
-card = json.load(open(f"{card_dir}/card.json"))
-card["hash"] = fm("hash")
-card["acting_hash"] = fm("acting_hash")
-json.dump(card, open(f"{card_dir}/card.json", "w"), indent=2)
-print(f"    card.json: hash={card['hash'][:16]}... acting_hash={card['acting_hash'][:16]}...")
-PYEOF
 }
 
 # Issue the company's API credentials if it has none. Idempotent — re-onboarding
@@ -508,8 +494,9 @@ cmd_create() {
   ssh "$VPS" "echo '${SK_HEX}' > '${card_dir}/seckey' && chmod 600 '${card_dir}/seckey'"
   ssh "$VPS" "printf '%s\n%s\n%s\n' '${SK_HEX}' '${PK_HEX}' '${NPUB}' > '${card_dir}/identity'"
 
-  # 4. Author card.json (the source of truth) from operator input
-  echo "--> Writing card.json..."
+  # 4. Author the initial card from operator input; compile_card then makes
+  # CARD.md canonical and replaces card.json with its parsed machine view.
+  echo "--> Creating initial business card..."
   build_card_json "$id" "$org_id" "$OPT_NAME" "$OPT_TYPE" \
     "$OPT_LOCATION" "$OPT_PHONE" "$OPT_HOURS" "$OPT_PITCH" \
     "$OPT_OFFERINGS" "$OPT_POLICIES" "$OPT_REVIEW_URL" \
@@ -528,7 +515,7 @@ LLM_BASE_URL=https://api.deepseek.com/v1
 LLM_MODEL=deepseek-chat
 AGENT_VOICE_RELAYS=${RELAY}
 AGENT_VOICE_STATE=/var/lib/helix/${id}
-AGENT_VOICE_CARD=${card_dir}/card.json
+AGENT_VOICE_CARD=${card_dir}/CARD.md
 AGENT_VOICE_SECKEY=${SK_HEX}
 DEEPSEEK_API_KEY=${DEEPSEEK_KEY}
 ENVEOF
@@ -593,10 +580,8 @@ cmd_update() {
 
   echo "==> Updating company: ${id}"
 
-  # card-first update: read the existing card.json, let build_card_json merge the
-  # provided fields over it (an empty option keeps the current value), then
-  # compile. No CARD.md grep-scraping, no re-render — the builder merges, the
-  # compiler derives, and only the compiler computes hashes.
+  # Read the verified, hash-checked machine view from CARD.md. card.json is
+  # derived state and must never be the source for an update.
   if [[ -n "$OPT_NAME" || -n "$OPT_LOCATION" || -n "$OPT_PHONE" || \
         -n "$OPT_HOURS" || -n "$OPT_PITCH" || -n "$OPT_OFFERINGS" || \
         -n "$OPT_POLICIES" || -n "$OPT_REVIEW_URL" || \
@@ -605,8 +590,16 @@ cmd_update() {
     echo "--> Fetching existing card..."
     local existing_file="${HOME}/.helix/cards/${id}.json"
     mkdir -p "$(dirname "$existing_file")"
-    ssh "$VPS" "cat '${card_dir}/card.json'" > "$existing_file" \
-      || die "could not read ${card_dir}/card.json"
+    if ssh "$VPS" "test -f '${card_dir}/CARD.md'"; then
+      ssh "$VPS" "cd '${COMPILER}' && node dist/cli.js --parse-md --md '${card_dir}/CARD.md'" > "$existing_file" \
+        || die "CARD.md is invalid or failed hash verification for ${id}"
+    elif ssh "$VPS" "test -f '${card_dir}/card.json'"; then
+      echo "--> Bootstrapping CARD.md from legacy card.json once..."
+      ssh "$VPS" "cat '${card_dir}/card.json'" > "$existing_file" \
+        || die "could not read legacy card.json for ${id}"
+    else
+      die "neither CARD.md nor legacy card.json exists for ${id}"
+    fi
 
     local org_id
     org_id="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("organization_id",""))' "$existing_file")"

@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Author a Business DNA card (card.json) for helix-onboard.
+"""Build the JSON compiler input used by helix-onboard.
 
-This is the ONLY thing onboarding owns: turning operator input into the card
-object. Everything downstream — CARD.md, system-prompt.md, policy-seed.json,
+On updates, helix-onboard parses and verifies canonical CARD.md first, then
+passes that view here so omitted fields are preserved. After compilation,
+card.json is rewritten from CARD.md and is only a machine-facing projection.
+This script only applies supplied operator fields to that parsed object.
+Everything downstream — CARD.md, system-prompt.md, policy-seed.json,
 tool-allowlist.json, rag-manifest.json, openshell-policy.yaml, hugo/ — is
-derived by the real compiler (dna-foundry/compiler). No hashing happens here:
-the compiler computes `hash` and `acting_hash` and `helix-onboard.sh` folds the
-real values back in. That is the point — there is exactly one compiler.
+derived by the real compiler (dna-foundry/compiler). No hashing happens here;
+the compiler computes `hash` and `acting_hash`.
 
 Shape is the canonical business-card/0.1 model the compiler round-trips and the
 API consumes: voice.tone is an array, operations.channels is a string list,
@@ -15,7 +17,7 @@ the emitter drops falsy sections, so an empty string in the card would make
 CARD.md fail to verify.
 
 Usage:
-  build-card.py --id demo --org org_demo --name "Demo Cafe" [--existing-file c.json] ...
+  build-card.py --id demo --org org_demo --name "Demo Cafe" [--existing-file parsed-card.json] ...
 
 Every --field that is the empty string means "not supplied". On create that
 means the default; on update it means "keep what the existing card has".

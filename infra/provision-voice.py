@@ -173,7 +173,7 @@ def write_env(slug: str, force: bool) -> str:
         f"LLM_MODEL=deepseek-chat\n"
         f"AGENT_VOICE_RELAYS={RELAY}\n"
         f"AGENT_VOICE_STATE={STATE_ROOT}/{slug}\n"
-        f"AGENT_VOICE_CARD={d}/card.json\n"
+        f"AGENT_VOICE_CARD={d}/CARD.md\n"
         f"AGENT_VOICE_SECKEY={sk}\n"
         f"DEEPSEEK_API_KEY={key}\n"
     )

@@ -1,4 +1,4 @@
-# HelixMain MCP servers
+# OMO MCP servers
 
 Two stdio MCP servers. Both speak newline-delimited JSON-RPC 2.0 and are thin:
 they decide nothing and duplicate no logic.

@@ -1,9 +1,9 @@
-# Agent OS — HelixMain's platform
+# Agent OS — OMO's platform
 
 > We install an AI workforce into an existing company and connect it to the
 > company's systems, workflows, knowledge, and people.
 
-The business is HelixMain (AI consulting/services for local small businesses).
+The business is OMO (AI consulting/services for local small businesses).
 The platform underneath it is this Agent OS. The consulting business is the
 deployment mechanism; the platform is the moat.
 

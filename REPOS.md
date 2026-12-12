@@ -1,4 +1,4 @@
-# REPOS — how the HelixMain platform is split, pinned and synced
+# REPOS — how the OMO platform is split, pinned and synced
 
 Five repos make up the platform. They are separate on purpose: the card format
 is a contract other people's agents read, so it must be versioned independently
@@ -6,7 +6,7 @@ of the product that happens to emit it.
 
 | Repo | Role | Canonical remote |
 |---|---|---|
-| `helixmain` | the business: card compiler, API, dashboard, Hugo site, MCP server, infra | `cryptonomicsed-byte/helixmain` |
+| `OMO` | the business: card compiler, API, dashboard, Hugo site, MCP server, infra | GitHub source is still `cryptonomicsed-byte/helixmain` pending an admin rename |
 | `card-protocol` | the card **spec of record** (`business-card/0.1` + upstream `0.2`) | `cryptonomicsed-byte/card-protocol` |
 | `agent-voice` | the AI front desk: Nostr-signalled WebRTC voice endpoint | `cryptonomicsed-byte/agent-voice` |
 | `minipae` | NIP-AE engram substrate (memory). `mem/card/<id>/*` lives here | `cryptonomicsed-byte/minipae` |
@@ -16,8 +16,8 @@ of the product that happens to emit it.
 
 ## What is pinned, and where
 
-- **card-protocol** is a git submodule of `helixmain` at `vendor/card-protocol`,
-  pinned to a commit. It is the source of truth for the card format; helixmain's
+- **card-protocol** is a git submodule of `OMO` at `vendor/card-protocol`,
+  pinned to a commit. It is the source of truth for the card format; OMO's
   `agent-os/contracts/business-card-spec.md` is a stale historical copy and
   `agent-os/contracts/card-format-compatibility.md` supersedes it as the
   decision record.
@@ -27,7 +27,7 @@ of the product that happens to emit it.
 Current pins:
 
 ```
-card-protocol    c9f2b0349657514381139cbcbbac65387d3181a6   (helixmain/vendor/card-protocol)
+card-protocol    c9f2b0349657514381139cbcbbac65387d3181a6   (OMO/vendor/card-protocol)
 agent-phone      39d91960ba70c0be2da9bab6c271530d896a9507   (agent-voice/requirements.txt)
 minipae          99eb98bf9fa4e679067f512d1e2595557cfc574a   (agent-voice/requirements.txt)
 ```
@@ -40,6 +40,8 @@ python -m pip install --dry-run --no-deps \
 ```
 
 ## The two install modes — do not confuse them
+
+The host procedure below still uses `/opt/helixmain` and `/root/helixmain`; those are the current deployment paths and have not been renamed on the live host.
 
 **1. Fresh install (a new machine).** `pip install -r requirements.txt`
 resolves the pinned git refs. Nothing to sync.
@@ -69,7 +71,7 @@ ssh hostinger 'cd /opt/minipae     && git pull --ff-only'
 ssh hostinger 'cd /opt/agent-phone && git pull --ff-only'
 # 3. agent-voice  (imports both of the above)
 ssh hostinger 'cd /opt/agent-voice && git pull --ff-only && systemctl restart agent-voice'
-# 4. helixmain  (API + site)
+# 4. OMO  (API + site; deployed under the legacy path until host migration)
 ssh hostinger 'cd /root/helixmain  && git pull --ff-only && git submodule update --init --recursive'
 ssh hostinger 'cd /root/helixmain/dna-foundry/api && npm run build && systemctl restart helix-api'
 ```

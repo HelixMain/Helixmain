@@ -1,5 +1,5 @@
 {
-  "name": "@helixmain/spark-approval",
+  "name": "@omo/spark-approval",
   "version": "0.1.0",
   "description": "Browser WebAuthn ceremony transport for SparkGatekeeper hold queue.",
   "private": true,

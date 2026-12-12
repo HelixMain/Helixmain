@@ -5,7 +5,7 @@
     "promptfoo": "^0.123.1",
     "typescript": "^5.6.0"
   },
-  "name": "@helixmain/dna-compiler",
+  "name": "@omo/dna-compiler",
   "scripts": {
     "build": "tsc -p tsconfig.json && cp src/cli.js dist/cli.js && cp -r src/tests/__snapshots__/. dist/tests/__snapshots__/",
     "compile": "node dist/cli.js",

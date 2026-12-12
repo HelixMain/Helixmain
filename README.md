@@ -1,25 +1,33 @@
-# HelixMain
+# OMO
 
-**DNA for Main Street.** An AI services company for local small businesses.
+**Company DNA, turned into a consistent brand and a team of agents.** OMO helps a company turn its website and source materials into a living, reviewable profile that can power on-brand content and company-specific AI agents.
 
-The product loop:
+## The product loop
 
-1. **Extract** a versioned Business DNA profile card from a client's website and assets.
-2. **Maintain** the card as the living, agent-readable source of truth.
-3. **Spawn** card-grounded specialist agents from it.
-4. **Bind** reusable role packs to the card instead of generic personas.
+1. **Extract** a company's identity, voice, offers, operations, policies, knowledge, and visual brand from its website and supplied materials.
+2. **Review** every extracted or inferred fact, keep its provenance, and have the owner confirm changes.
+3. **Maintain** the versioned Business DNA card as the shared source of truth.
+4. **Create** on-brand content and company agents from the confirmed card.
+5. **Give each company a SID**: its AI avatar, influencer, or mascot, grounded in the company's approved DNA and connected to the capabilities it is allowed to use.
 
-## The card is the product
+## The card is the contract
 
-`CARD.md` — format [`business-card/0.1`](agent-os/contracts/business-card-spec.md) — is the file any agent reads cold. It carries identity, voice, sound, offer, operations, policy, handoff, knowledge, and provenance, plus a hash-chained mutation history. SWOT, inferred competitors, and personas live in a non-quotable Appendix.
+`CARD.md` is the human-readable card. The `card-protocol` repository owns its portable format, canonicalization, hashing, and verification. OMO's DNA Foundry owns extraction, review, updates, and the product flows that use the card.
+
+The card covers identity, voice, sound, offer, operations, policy, handoff, knowledge, and provenance, with a hash-chained mutation history. Inferred data stays distinguishable from owner-confirmed facts.
 
 ## Layout
 
-- `dna-foundry/` — the extraction → compile → mutate → sense pipeline
-  - `swarm/` — extraction skills, canonicalization (`canonical.py`), sonic-brand skill
-  - `compiler/` — TypeScript CARD.md emitter, parser/verifier (`npm run build && npm test`)
-- `agent-os/` — contracts, including the `business-card/0.1` spec of record
+- `dna-foundry/swarm/` — Python extraction, orchestration, sensing, and proposed card changes
+- `dna-foundry/compiler/` — TypeScript CARD.md emitter, parser, and verifier
+- `dna-foundry/api/` — API for cards, jobs, and versions
+- `dna-foundry/mcp/` — tools for extraction, compilation, sensing, proposals, and agent identity
+- `agent-os/` — platform contracts and governance
+- `spark-gatekeeper/` — approval and execution gates
+- `site/` — public website and generated company pages
 
-## Status
+## Related core repositories
 
-Standard locked 2026-10-01. Implementation in progress.
+`card-protocol` defines cards; `minipae` provides portable encrypted memory; `agent-phone` provides identity and call signaling; `agent-voice` provides the voice endpoint and media; `SID` defines agent identity. `Agent-Mesh` and `mesh-voice` are a separate direct-IP Meshenger-compatible call path. `helix-agent` is a Nostr DM agent that uses minipae and can hand voice offers toward agent-voice.
+
+The GitHub source repository is still named `cryptonomicsed-byte/helixmain`; the connected GitHub account cannot rename it. The local Gitea backup and this workspace checkout are named `OMO`.

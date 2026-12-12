@@ -1,5 +1,5 @@
 {
-  "description": "HelixMain MCP tools \u2014 the full server surface, 14 tools in TWO groups that are NOT the same card world. API tools (7) are thin clients of the platform API at http://127.0.0.1:3101 carrying a company key; foundry tools (dna.*, 7) run locally on the dna-foundry tree with NO tenant key and are a filesystem trust level, not an API-key one. Names + schemas here mirror dna-foundry/mcp/helix-mcp.js exactly; the dna.* implementations are handlers.py.",
+  "description": "OMO MCP tools \u2014 the full server surface, 14 tools in TWO groups that are NOT the same card world. API tools (7) are thin clients of the platform API at http://127.0.0.1:3101 carrying a company key; foundry tools (dna.*, 7) run locally on the dna-foundry tree with NO tenant key and are a filesystem trust level, not an API-key one. Names + schemas here mirror dna-foundry/mcp/helix-mcp.js exactly; the dna.* implementations are handlers.py.",
   "tools": [
     {
       "name": "voice_call",

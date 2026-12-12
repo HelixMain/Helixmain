@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * helix-mcp — the HelixMain platform MCP surface.
+ * helix-mcp — the OMO platform MCP surface.
  *
  * Every capability the platform owns is exposed as an MCP tool so any agent
  * (Claude Code, opencode, the onboarding agent, the dashboard) can drive the

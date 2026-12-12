@@ -52,7 +52,7 @@ test("compile is deterministic and matches snapshot", () => {
   const snapFile = path.join(SNAP_DIR, "compile.json");
   const snap = JSON.stringify(a, null, 2);
   if (process.env.UPDATE_SNAPSHOTS) fs.writeFileSync(snapFile, snap);
-  assert.equal(snap, fs.readFileSync(snapFile, "utf8"), "snapshot mismatch");
+  assert.equal(snap, fs.readFileSync(snapFile, "utf8").trimEnd(), "snapshot mismatch");
 });
 
 test("refund policy maps to approval_required", () => {

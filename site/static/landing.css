@@ -1,4 +1,4 @@
-/* HelixMain landing — self-contained design system.
+/* OMO landing — self-contained design system.
    Dark #0a0e1a · accent #6366f1 · glassmorphism.
    NOTE: nothing here hides content. The GSAP layer sets its own "from" state at
    RUNTIME (landing.js), so if the animation library ever fails to load the page

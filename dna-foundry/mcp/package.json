@@ -1,8 +1,8 @@
 {
-  "name": "@helixmain/spark-gate-mcp",
+  "name": "@omo/spark-gate-mcp",
   "version": "0.1.0",
   "private": true,
-  "description": "HelixMain MCP servers — spark-gate-mcp (the SparkGatekeeper gate shim) and helix-mcp (the platform surface: voice/content/leads/site).",
+  "description": "OMO MCP servers — spark-gate-mcp (the SparkGatekeeper gate shim) and helix-mcp (the platform surface: voice/content/leads/site).",
   "type": "commonjs",
   "bin": {
     "spark-gate-mcp": "./spark-gate-mcp.js",

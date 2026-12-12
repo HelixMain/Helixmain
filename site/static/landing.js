@@ -1,4 +1,4 @@
-/* landing.js — HelixMain landing page interactions.
+/* landing.js — OMO landing page interactions.
  *
  * Design rule: this file only EVER enhances. Every animation sets its own "from"
  * state at RUNTIME, so if GSAP fails to load (or the user prefers reduced motion)
