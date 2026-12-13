@@ -26,7 +26,7 @@ dev = ["pytest>=8"]
 # Managed by uv. Run `uv sync` (base) or `uv sync --extra tts` (with kokoro).
 
 [tool.setuptools]
-py-modules = ["canonical", "llm_extract", "model_gateway", "mutate", "orchestrator", "sense"]
+py-modules = ["canonical", "llm_extract", "model_gateway", "mutate", "orchestrator", "sense", "session_context"]
 
 [tool.setuptools.packages.find]
 where = ["."]
