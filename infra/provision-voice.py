@@ -151,21 +151,21 @@ def existing_npub(slug: str) -> str:
     return ""
 
 
-def llm_key() -> str:
-    """The platform's LLM key — whatever Settings last saved. Never hardcoded."""
-    env_key = os.environ.get("DEEPSEEK_API_KEY") or os.environ.get("LLM_API_KEY")
-    if env_key:
-        return env_key
+def llm_runtime(slug: str) -> tuple[str, str, str]:
+    """base_url, model, key from the provider registry. Never prints the key.
+
+    The address and the model come from the same slot as the credential
+    ref, so a key for one provider is not paired with another provider's
+    hardcoded address. The shipped default slot preserves the current
+    DeepSeek-compatible endpoint for tenants that have not overridden it.
+    """
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from provider_registry import RegistryError, resolve_llm_runtime
     try:
-        s = json.load(open(SETTINGS))
-        keys = s.get("keys") or {}
-        provider = s.get("provider") or "deepseek"
-        key = keys.get(provider) or keys.get("deepseek") or ""
-        if key:
-            return key
-    except Exception:
-        pass
-    die(f"no LLM key: neither DEEPSEEK_API_KEY/LLM_API_KEY nor {SETTINGS} keys.* set")
+        got = resolve_llm_runtime(tenant=slug, settings_path=SETTINGS)
+    except RegistryError as exc:
+        die(str(exc))
+    return got["base_url"], got["model"], got["key"]
 
 
 def has_card(slug: str) -> bool:
@@ -225,17 +225,19 @@ def write_env(slug: str, force: bool, npub: str = "") -> str:
     if os.path.isfile(p) and not force:
         return "env: present (kept)"
     sk = load_seckey(slug)
-    key = llm_key()
+    base_url, model, key = llm_runtime(slug)
     bridge = voice_bridge()
     # Protected minipae memory env (P1-8): the env file is the protected
     # store (chmod 0600 below, never printed). NIPAE_NSEC is derived from
     # THIS company's seckey; NIPAE_OWNER is its public npub; the namespace
     # is the one card-scoped minipae namespace; absent any of these the
     # agent's memory silently disables, which is exactly the gap closed.
+    # LLM_BASE_URL / LLM_MODEL come from the provider registry (same JSON
+    # the dashboard reads), not from a vendor literal in this script.
     body = (
         f"LLM_API_KEY={key}\n"
-        f"LLM_BASE_URL=https://api.deepseek.com/v1\n"
-        f"LLM_MODEL=deepseek-chat\n"
+        f"LLM_BASE_URL={base_url}\n"
+        f"LLM_MODEL={model}\n"
         f"AGENT_VOICE_RELAYS={RELAY}\n"
         f"AGENT_VOICE_STATE={STATE_ROOT}/{slug}\n"
         f"AGENT_VOICE_CARD={d}/CARD.md\n"

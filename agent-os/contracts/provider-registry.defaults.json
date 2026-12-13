@@ -1,0 +1,51 @@
+{
+  "schema": "helix.provider-registry/1",
+  "tenant": null,
+  "providers": {
+    "llm": {
+      "adapter": "openai-compat",
+      "base_url": "https://api.deepseek.com/v1",
+      "model": "deepseek-chat",
+      "tiers": {
+        "flash": "deepseek-chat",
+        "pro": "deepseek-reasoner"
+      },
+      "credential_ref": "env:LLM_API_KEY"
+    },
+    "image": {
+      "adapter": "local-weights",
+      "model": "FLUX.2 Klein 4B",
+      "credential_ref": null
+    },
+    "video": {
+      "adapter": "local-weights",
+      "model": "Wan 2.2",
+      "credential_ref": null
+    },
+    "jingle": {
+      "adapter": "local-weights",
+      "model": "ACE-Step 1.5",
+      "credential_ref": null
+    },
+    "speech_tts": {
+      "adapter": "local-weights",
+      "model": "Kokoro",
+      "fallback": ["Qwen3-TTS"],
+      "credential_ref": null
+    },
+    "embeddings": {
+      "adapter": "local-weights",
+      "model": "BGE-M3",
+      "credential_ref": null
+    }
+  },
+  "subscriptions": [
+    {
+      "id": "tier1",
+      "label": "Google AI Pro",
+      "price_usd": 19.99,
+      "credential_ref": "secret://helix/subscriptions/tier1",
+      "enabled": true
+    }
+  ]
+}

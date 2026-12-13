@@ -12,7 +12,12 @@ SK_B = "22" * 32
 def load_module(companies: str, bridge: str | None = None):
     os.environ["HELIX_COMPANIES"] = companies
     os.environ["HELIX_STATE_ROOT"] = companies + "-state"
+    os.environ.pop("LLM_API_KEY", None)
+    os.environ.pop("DEEPSEEK_KEY", None)
     os.environ["DEEPSEEK_API_KEY"] = "test-llm-key"
+    os.environ["HELIX_PROVIDER_REGISTRY"] = ""
+    os.environ.pop("HELIX_PROVIDER_REGISTRY_DEFAULTS", None)
+    os.environ.pop("FAKE_LLM_KEY", None)
     if bridge is None:
         os.environ.pop("HELIX_VOICE_BRIDGE", None)
     else:
@@ -101,6 +106,70 @@ class ProvisionVoiceEnvTests(unittest.TestCase):
         self.assertIn("NIPAE_NAMESPACE=mem/card/dna_acme99\n", env)
         self.assertNotIn("NIPAE_NAMESPACE=mem/card/acme\n", env)
         self.assertEqual(mod.card_id_for("acme"), "dna_acme99")
+
+    def test_default_registry_keeps_current_endpoint(self):
+        mod = load_module(self.companies)
+        d = make_company(self.companies, "acme", SK_A)
+        mod.write_env("acme", force=False, npub="npub1acmetest")
+        env = dict(line.split("=", 1) for line in (d / "env").read_text().splitlines())
+        self.assertEqual(env["LLM_BASE_URL"], "https://api.deepseek.com/v1")
+        self.assertEqual(env["LLM_MODEL"], "deepseek-chat")
+        self.assertEqual(env["LLM_API_KEY"], "test-llm-key")
+
+    def test_registry_switch_changes_endpoint_without_code_change(self):
+        import json as _json
+        mod = load_module(self.companies)
+        d = make_company(self.companies, "acme", SK_A)
+        os.environ["FAKE_LLM_KEY"] = "other-provider-key"
+
+        def use(base_url: str, model: str) -> None:
+            (d / "providers.json").write_text(_json.dumps({
+                "schema": "helix.provider-registry/1",
+                "tenant": "acme",
+                "providers": {
+                    "llm": {
+                        "adapter": "openai-compat",
+                        "base_url": base_url,
+                        "model": model,
+                        "credential_ref": "env:FAKE_LLM_KEY",
+                    }
+                },
+            }))
+
+        use("https://llm.example.test/v1", "fake-model-9")
+        mod.write_env("acme", force=True, npub="npub1acmetest")
+        env = (d / "env").read_text()
+        self.assertIn("LLM_BASE_URL=https://llm.example.test/v1\n", env)
+        self.assertIn("LLM_MODEL=fake-model-9\n", env)
+        self.assertIn("LLM_API_KEY=other-provider-key\n", env)
+        self.assertNotIn("LLM_BASE_URL=https://api.deepseek.com/v1\n", env)
+
+        use("https://other.example.test/v1", "fake-model-2")
+        mod.write_env("acme", force=True, npub="npub1acmetest")
+        env = (d / "env").read_text()
+        self.assertIn("LLM_BASE_URL=https://other.example.test/v1\n", env)
+        self.assertIn("LLM_MODEL=fake-model-2\n", env)
+        self.assertNotIn("fake-model-9", env)
+
+    def test_custom_credential_ref_does_not_borrow_another_key(self):
+        import json as _json
+        mod = load_module(self.companies)
+        d = make_company(self.companies, "acme", SK_A)
+        (d / "providers.json").write_text(_json.dumps({
+            "schema": "helix.provider-registry/1",
+            "tenant": "acme",
+            "providers": {
+                "llm": {
+                    "adapter": "openai-compat",
+                    "base_url": "https://llm.example.test/v1",
+                    "model": "fake-model-9",
+                    "credential_ref": "env:FAKE_LLM_KEY",
+                }
+            },
+        }))
+        os.environ.pop("FAKE_LLM_KEY", None)
+        with self.assertRaises(SystemExit):
+            mod.write_env("acme", force=True, npub="npub1acmetest")
 
     def test_namespace_falls_back_to_card_json_then_slug(self):
         import json as _json

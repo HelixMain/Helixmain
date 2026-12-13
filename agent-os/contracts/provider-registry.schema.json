@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "helix.provider-registry/1",
+  "title": "Per-tenant provider registry",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "providers"],
+  "properties": {
+    "schema": { "const": "helix.provider-registry/1" },
+    "tenant": { "type": ["string", "null"] },
+    "providers": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/slot" },
+      "properties": {
+        "llm": { "$ref": "#/$defs/slot" },
+        "image": { "$ref": "#/$defs/slot" },
+        "video": { "$ref": "#/$defs/slot" },
+        "jingle": { "$ref": "#/$defs/slot" },
+        "speech_tts": { "$ref": "#/$defs/slot" },
+        "speech_stt": { "$ref": "#/$defs/slot" },
+        "embeddings": { "$ref": "#/$defs/slot" },
+        "memory": { "$ref": "#/$defs/slot" },
+        "telephony": { "$ref": "#/$defs/slot" }
+      }
+    },
+    "scopes": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": { "$ref": "#/$defs/slot" }
+      }
+    },
+    "subscriptions": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/subscription" }
+    }
+  },
+  "$defs": {
+    "slot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["adapter"],
+      "properties": {
+        "adapter": { "type": "string", "minLength": 1 },
+        "base_url": { "type": "string" },
+        "model": { "type": "string" },
+        "tier": { "type": "string" },
+        "tiers": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "fallback": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "credential_ref": {
+          "type": ["string", "null"],
+          "pattern": "^(env:[A-Z_][A-Z0-9_]*|secret://[A-Za-z0-9_./:-]+|derived:[a-z0-9-]+)$"
+        },
+        "relays": { "type": "string" },
+        "bridge": { "type": "string" }
+      }
+    },
+    "subscription": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "credential_ref"],
+      "properties": {
+        "id": { "type": "string" },
+        "label": { "type": "string" },
+        "price_usd": { "type": "number" },
+        "credential_ref": {
+          "type": ["string", "null"],
+          "pattern": "^(env:[A-Z_][A-Z0-9_]*|secret://[A-Za-z0-9_./:-]+|derived:[a-z0-9-]+)$"
+        },
+        "enabled": { "type": "boolean" }
+      }
+    }
+  }
+}

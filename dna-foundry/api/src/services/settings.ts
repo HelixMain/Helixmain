@@ -7,6 +7,7 @@
  */
 import * as fs from "fs/promises";
 import * as path from "path";
+import { publicRegistry, resolveSlot } from "./providerRegistry";
 
 export const PROVIDERS = [
   "deepseek", "openai", "anthropic", "gemini", "groq", "openrouter", "mistral",
@@ -98,6 +99,7 @@ export function publicSettings() {
     provider: s.provider ?? "deepseek",
     model: s.model ?? "deepseek-chat",
     providers,
+    registry: publicRegistry(),
   };
 }
 
@@ -181,7 +183,36 @@ export async function saveCompanyAi(orgId: string, next: CompanyAiSettings): Pro
 }
 
 function defaultModelFor(p: Provider): string {
-  return PROVIDER_MODELS[p]?.[0] ?? "deepseek-chat";
+  return PROVIDER_MODELS[p]?.[0] ?? builtinRegistryModel();
+}
+
+/** Shipped registry default, so the built-in model is configuration. */
+function builtinRegistryModel(): string {
+  try {
+    return resolveSlot("llm").model || "deepseek-chat";
+  } catch {
+    return "deepseek-chat";
+  }
+}
+
+/**
+ * Tenant registry slot when a company file overrides the shipped default.
+ * Missing file or a defaults-only result returns null so legacy ai.json
+ * and account settings keep today's behaviour.
+ */
+function tenantRegistryModel(orgId?: string, aspect?: string): { model: string; source: string } | null {
+  if (!orgId) return null;
+  try {
+    const slot = resolveSlot("llm", orgId, aspect);
+    if (slot.source !== "tenant" && slot.source !== "tenant-aspect") return null;
+    if (!slot.model) return null;
+    const source = slot.source === "tenant-aspect" && aspect
+      ? `registry · ${aspect}`
+      : "registry · tenant";
+    return { model: slot.model, source };
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -200,15 +231,25 @@ export function resolveModel(
     const provider = (scope.provider ?? c.provider ?? g.provider ?? "deepseek") as Provider;
     return { provider, model: scope.model || defaultModelFor(provider), source: `business · ${aspect}` };
   }
+  const aspectRegistry = tenantRegistryModel(orgId, aspect);
+  if (aspectRegistry && aspect && aspectRegistry.source.startsWith("registry · ") && aspectRegistry.source !== "registry · tenant") {
+    const provider = (c.provider ?? g.provider ?? "deepseek") as Provider;
+    return { provider, model: aspectRegistry.model, source: aspectRegistry.source };
+  }
   if (c.model || c.provider) {
     const provider = (c.provider ?? g.provider ?? "deepseek") as Provider;
     return { provider, model: c.model || defaultModelFor(provider), source: "business default" };
+  }
+  const tenantRegistry = tenantRegistryModel(orgId);
+  if (tenantRegistry) {
+    const provider = (c.provider ?? g.provider ?? "deepseek") as Provider;
+    return { provider, model: tenantRegistry.model, source: tenantRegistry.source };
   }
   if (g.model || g.provider) {
     const provider = (g.provider ?? "deepseek") as Provider;
     return { provider, model: g.model || defaultModelFor(provider), source: "account default" };
   }
-  return { provider: "deepseek", model: "deepseek-chat", source: "built-in" };
+  return { provider: "deepseek", model: builtinRegistryModel(), source: "built-in" };
 }
 
 /** Key for a provider, scoped: business key → account key → env. */
@@ -251,5 +292,6 @@ export function publicCompanyAi(orgId?: string) {
     providers: PROVIDERS,
     account: { provider: g.provider ?? "deepseek", model: g.model ?? "deepseek-chat" },
     budgetCredits: budgetCreditsFor(orgId),
+    registry: publicRegistry(orgId),
   };
 }

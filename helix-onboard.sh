@@ -34,10 +34,26 @@ CALLER_BASE="https://helixmain.duckdns.org/call/"
 SPARK_BASE="https://omokoda.duckdns.org/spark/"
 COMPILER="/root/helixmain/dna-foundry/compiler"
 
-# LLM key: never hardcode. Provide via env (or a 0600 file) before running.
-#   export DEEPSEEK_KEY=sk-...   # or set LLM_API_KEY instead
-DEEPSEEK_KEY="${DEEPSEEK_KEY:-${LLM_API_KEY:-}}"
-[[ -z "$DEEPSEEK_KEY" ]] && { echo "ERROR: DEEPSEEK_KEY (or LLM_API_KEY) is not set in the environment." >&2; exit 1; }
+# LLM address, model, and key come from the provider registry (the same
+# JSON the dashboard reads). The key is resolved from that slot's
+# credential_ref. DEEPSEEK_KEY / LLM_API_KEY still satisfy the shipped
+# default ref. Nothing here names a vendor endpoint.
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+read_llm_fragment() {
+  local tenant="$1"
+  local frag
+  frag="$(mktemp)"
+  chmod 600 "$frag"
+  python3 "$ROOT/infra/provider_registry.py" --write-fragment "$frag" --tenant "$tenant" \
+    || { rm -f "$frag"; die "provider registry could not resolve the llm slot"; }
+  IFS= read -r LLM_BASE_URL < "$frag"
+  IFS= read -r LLM_MODEL < <(sed -n '2p' "$frag")
+  IFS= read -r LLM_KEY < <(sed -n '3p' "$frag")
+  rm -f "$frag"
+  [[ -n "$LLM_BASE_URL" && -n "$LLM_MODEL" && -n "$LLM_KEY" ]] \
+    || die "provider registry returned an empty llm base_url, model, or key"
+}
 
 # ── helpers ───────────────────────────────────────────────────────────────────
 
@@ -560,16 +576,18 @@ cmd_create() {
   append_ledger "$id" "created" "card created (v1) via onboarding"
   post_compile_roles "$id"
 
-  # 6. Write env file
+  # 6. Write env file. Address and model come from the registry slot
+  # that owns the key, then the fragment (which holds the key) is removed.
+  read_llm_fragment "$id"
   ssh "$VPS" "cat > '${card_dir}/env'" << ENVEOF
-LLM_API_KEY=${DEEPSEEK_KEY}
-LLM_BASE_URL=https://api.deepseek.com/v1
-LLM_MODEL=deepseek-chat
+LLM_API_KEY=${LLM_KEY}
+LLM_BASE_URL=${LLM_BASE_URL}
+LLM_MODEL=${LLM_MODEL}
 AGENT_VOICE_RELAYS=${RELAY}
 AGENT_VOICE_STATE=/var/lib/helix/${id}
 AGENT_VOICE_CARD=${card_dir}/CARD.md
 AGENT_VOICE_SECKEY=${SK_HEX}
-DEEPSEEK_API_KEY=${DEEPSEEK_KEY}
+DEEPSEEK_API_KEY=${LLM_KEY}
 NIPAE_NSEC=${NSEC}
 NIPAE_OWNER=${NPUB}
 NIPAE_NAMESPACE=mem/card/${id}

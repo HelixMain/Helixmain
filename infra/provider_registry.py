@@ -1,0 +1,386 @@
+#!/usr/bin/env python3
+"""Per-tenant provider registry.
+
+One JSON shape for the dashboard (settings.ts) and for provisioning.
+Vendor and model names live only in the registry files. This module
+knows roles (llm, image, video, ...) and how to merge layers.
+
+Resolution, highest wins: tenant aspect → tenant file → account file →
+shipped defaults (agent-os/contracts/provider-registry.defaults.json).
+
+Credential values never sit in a registry file. A slot carries a
+credential_ref (env:NAME, secret://..., or derived:...). Raw keys in a
+registry file fail closed.
+
+    provider_registry.py --role llm [--tenant SLUG] [--format json|tsv]
+    provider_registry.py --role llm --tenant SLUG --write-fragment PATH
+
+--write-fragment writes three lines (base_url, model, key) mode 0600.
+The default formats never print a secret.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+SCHEMA = "helix.provider-registry/1"
+REPO_ROOT = Path(__file__).resolve().parents[1]
+DEFAULTS_PATH = REPO_ROOT / "agent-os" / "contracts" / "provider-registry.defaults.json"
+
+REF_RE = re.compile(
+    r"^(env:[A-Z_][A-Z0-9_]*|secret://[A-Za-z0-9_./:-]+|derived:[a-z0-9-]+)$"
+)
+FORBIDDEN_KEYS = {
+    "api_key", "apikey", "apiKey", "secret", "token", "password",
+    "nsec", "keys", "private_key", "access_token", "seckey",
+}
+RAW_SECRET_RE = re.compile(r"(sk-[A-Za-z0-9]|nsec1|-----BEGIN)")
+LEGACY_REFS = {"env:LLM_API_KEY", "env:DEEPSEEK_API_KEY", "env:DEEPSEEK_KEY", None}
+SLOT_KEYS = {
+    "adapter", "base_url", "model", "tier", "tiers", "fallback",
+    "credential_ref", "relays", "bridge",
+}
+
+
+class RegistryError(Exception):
+    pass
+
+
+def _die(msg: str) -> None:
+    raise RegistryError(msg)
+
+
+def defaults_path() -> Path:
+    override = os.environ.get("HELIX_PROVIDER_REGISTRY_DEFAULTS", "").strip()
+    return Path(override) if override else DEFAULTS_PATH
+
+
+def account_path() -> Path | None:
+    raw = os.environ.get("HELIX_PROVIDER_REGISTRY")
+    if raw is not None and raw.strip() == "":
+        return None
+    return Path(raw) if raw else Path("/etc/helix/provider-registry.json")
+
+
+def companies_dir() -> Path:
+    raw = os.environ.get("HELIX_COMPANIES") or os.environ.get("HELIX_COMPANIES_DIR")
+    return Path(raw) if raw else Path("/etc/helix/companies")
+
+
+def secrets_path() -> Path | None:
+    raw = os.environ.get("HELIX_SECRETS_FILE")
+    if raw is not None and raw.strip() == "":
+        return None
+    return Path(raw) if raw else Path("/etc/helix/secrets.json")
+
+
+def _load_json(path: Path, label: str) -> dict[str, Any]:
+    try:
+        doc = json.loads(path.read_text())
+    except FileNotFoundError:
+        _die(f"{label} not found: {path}")
+    except json.JSONDecodeError as exc:
+        _die(f"{label} is not valid JSON ({path}): {exc}")
+    if not isinstance(doc, dict):
+        _die(f"{label} must be a JSON object ({path})")
+    _reject_raw_secrets(doc, str(path))
+    schema = doc.get("schema")
+    if schema is not None and schema != SCHEMA:
+        _die(f"{label} schema {schema!r} is not {SCHEMA}")
+    return doc
+
+
+def _reject_raw_secrets(node: Any, where: str) -> None:
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key in FORBIDDEN_KEYS:
+                _die(f"{where} contains {key}; registry files take credential_ref only")
+            _reject_raw_secrets(value, where)
+    elif isinstance(node, list):
+        for item in node:
+            _reject_raw_secrets(item, where)
+    elif isinstance(node, str) and RAW_SECRET_RE.search(node):
+        _die(f"{where} contains a raw secret; use a credential_ref")
+
+
+def _check_ref(ref: Any, where: str) -> None:
+    if ref is None:
+        return
+    if not isinstance(ref, str) or not REF_RE.fullmatch(ref):
+        _die(f"{where} credential_ref {ref!r} is not env:, secret://, or derived:")
+
+
+def _merge_slot(base: dict[str, Any], overlay: dict[str, Any], where: str) -> dict[str, Any]:
+    unknown = set(overlay) - SLOT_KEYS
+    if unknown:
+        _die(f"{where} has unknown slot fields: {', '.join(sorted(unknown))}")
+    merged = dict(base)
+    merged.update(overlay)
+    _check_ref(merged.get("credential_ref"), where)
+    if "adapter" not in merged or not merged["adapter"]:
+        _die(f"{where} is missing adapter")
+    return merged
+
+
+def _read_optional(path: Path | None) -> dict[str, Any] | None:
+    if path is None or not path.is_file():
+        return None
+    return _load_json(path, str(path))
+
+
+def tenant_file(tenant: str | None) -> Path | None:
+    if not tenant:
+        return None
+    return companies_dir() / tenant / "providers.json"
+
+
+def load_layers(tenant: str | None = None) -> list[tuple[str, dict[str, Any]]]:
+    layers: list[tuple[str, dict[str, Any]]] = [("defaults", _load_json(defaults_path(), "defaults"))]
+    account = _read_optional(account_path())
+    if account is not None:
+        layers.append(("account", account))
+    tenant_doc = _read_optional(tenant_file(tenant))
+    if tenant_doc is not None:
+        layers.append(("tenant", tenant_doc))
+    return layers
+
+
+def resolve_role(
+    role: str,
+    tenant: str | None = None,
+    aspect: str | None = None,
+) -> dict[str, Any]:
+    """Resolved slot plus source. No secret value."""
+    merged: dict[str, Any] | None = None
+    source = "defaults"
+    for name, doc in load_layers(tenant):
+        slot = (doc.get("providers") or {}).get(role)
+        if isinstance(slot, dict):
+            merged = _merge_slot(merged or {}, slot, f"{name}.{role}")
+            source = name
+        if name == "tenant" and aspect:
+            scoped = ((doc.get("scopes") or {}).get(aspect) or {}).get(role)
+            if isinstance(scoped, dict):
+                merged = _merge_slot(merged or {}, scoped, f"tenant-aspect.{aspect}.{role}")
+                source = "tenant-aspect"
+    if merged is None:
+        _die(f"no registry entry for role {role}")
+    model = merged.get("model")
+    tier = merged.get("tier")
+    tiers = merged.get("tiers") or {}
+    if tier:
+        if tier not in tiers:
+            _die(f"role {role} tier {tier!r} is not in tiers")
+        model = tiers[tier]
+    return {
+        "role": role,
+        "adapter": merged.get("adapter"),
+        "base_url": merged.get("base_url"),
+        "model": model,
+        "tier": tier,
+        "fallback": list(merged.get("fallback") or []),
+        "credential_ref": merged.get("credential_ref"),
+        "source": source,
+        "tenant": tenant,
+    }
+
+
+def active_subscriptions(tenant: str | None = None) -> list[dict[str, Any]]:
+    """Last layer that sets subscriptions replaces the list. enabled only."""
+    chosen: list[Any] | None = None
+    for _name, doc in load_layers(tenant):
+        if "subscriptions" in doc:
+            subs = doc.get("subscriptions")
+            if not isinstance(subs, list):
+                _die("subscriptions must be a list")
+            chosen = subs
+    out: list[dict[str, Any]] = []
+    for item in chosen or []:
+        if not isinstance(item, dict):
+            _die("subscription entries must be objects")
+        _check_ref(item.get("credential_ref"), f"subscription {item.get('id')}")
+        if item.get("enabled", True) is False:
+            continue
+        out.append({
+            "id": item.get("id"),
+            "label": item.get("label"),
+            "price_usd": item.get("price_usd"),
+            "credential_ref": item.get("credential_ref"),
+            "enabled": True,
+        })
+    return out
+
+
+def lookup_ref(ref: str | None) -> str:
+    if not ref:
+        return ""
+    if ref.startswith("env:"):
+        return os.environ.get(ref[4:], "") or ""
+    if ref.startswith("secret://"):
+        path = secrets_path()
+        if path is None or not path.is_file():
+            return ""
+        try:
+            blob = json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError):
+            return ""
+        value = blob.get(ref) if isinstance(blob, dict) else ""
+        return value if isinstance(value, str) else ""
+    return ""
+
+
+def legacy_key(settings_path: str | None = None) -> str:
+    """Historical platform key. Used only for the shipped default ref."""
+    for name in ("LLM_API_KEY", "DEEPSEEK_API_KEY", "DEEPSEEK_KEY"):
+        value = os.environ.get(name)
+        if value:
+            return value
+    path = settings_path or os.environ.get("HELIX_SETTINGS", "/etc/helix/settings.json")
+    try:
+        settings = json.loads(Path(path).read_text())
+    except (OSError, json.JSONDecodeError):
+        return ""
+    keys = settings.get("keys") or {}
+    provider = settings.get("provider") or ""
+    if provider and isinstance(keys.get(provider), str) and keys[provider]:
+        return keys[provider]
+    for value in keys.values():
+        if isinstance(value, str) and value:
+            return value
+    return ""
+
+
+def resolve_key(ref: str | None, settings_path: str | None = None) -> str:
+    found = lookup_ref(ref)
+    if found:
+        return found
+    if ref in LEGACY_REFS:
+        return legacy_key(settings_path)
+    return ""
+
+
+def resolve_llm_runtime(
+    tenant: str | None = None,
+    settings_path: str | None = None,
+) -> dict[str, str]:
+    """base_url, model, and key for the llm role. Key may be empty."""
+    slot = resolve_role("llm", tenant=tenant)
+    base_url = slot.get("base_url") or ""
+    model = slot.get("model") or ""
+    if not base_url or not model:
+        _die("llm slot needs base_url and model from the registry")
+    key = resolve_key(slot.get("credential_ref"), settings_path)
+    if not key:
+        ref = slot.get("credential_ref")
+        _die(f"llm credential_ref {ref} did not resolve (no raw key is read from the registry)")
+    if "\n" in key or "\r" in key:
+        _die("resolved llm key contains a newline")
+    return {"base_url": base_url, "model": model, "key": key, "source": slot["source"],
+            "credential_ref": slot.get("credential_ref") or ""}
+
+
+def public_registry(tenant: str | None = None) -> dict[str, Any]:
+    """Names, refs, and hasCredential only. Safe to print."""
+    defaults = _load_json(defaults_path(), "defaults")
+    roles = sorted((defaults.get("providers") or {}).keys())
+    # Include roles that appear only on higher layers.
+    for _name, doc in load_layers(tenant):
+        for role in (doc.get("providers") or {}):
+            if role not in roles:
+                roles.append(role)
+    providers = {}
+    for role in roles:
+        slot = resolve_role(role, tenant=tenant)
+        ref = slot.get("credential_ref")
+        providers[role] = {
+            "adapter": slot["adapter"],
+            "base_url": slot.get("base_url"),
+            "model": slot.get("model"),
+            "fallback": slot.get("fallback") or [],
+            "credential_ref": ref,
+            "hasCredential": bool(lookup_ref(ref)) if ref else False,
+            "source": slot["source"],
+        }
+    subs = []
+    for item in active_subscriptions(tenant):
+        ref = item.get("credential_ref")
+        subs.append({
+            **item,
+            "hasCredential": bool(lookup_ref(ref)) if ref else False,
+        })
+    return {"schema": SCHEMA, "tenant": tenant, "providers": providers, "subscriptions": subs}
+
+
+def write_fragment(path: str, tenant: str | None, settings_path: str | None = None) -> None:
+    runtime = resolve_llm_runtime(tenant, settings_path)
+    body = runtime["base_url"] + "\n" + runtime["model"] + "\n" + runtime["key"] + "\n"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    fd = os.open(path, flags, 0o600)
+    try:
+        os.write(fd, body.encode())
+    finally:
+        os.close(fd)
+
+
+def _emit(role: str, tenant: str | None, fmt: str) -> None:
+    slot = resolve_role(role, tenant=tenant)
+    if fmt == "tsv":
+        print("\t".join([
+            slot.get("base_url") or "",
+            slot.get("model") or "",
+            slot.get("credential_ref") or "",
+            slot.get("source") or "",
+        ]))
+        return
+    if fmt == "json":
+        print(json.dumps(slot, indent=2))
+        return
+    _die(f"unknown format {fmt}")
+
+
+def main(argv: list[str]) -> None:
+    role = "llm"
+    tenant: str | None = None
+    fmt = "json"
+    fragment: str | None = None
+    settings_path: str | None = None
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        nxt = argv[i + 1] if i + 1 < len(argv) else ""
+        if arg == "--role":
+            role = nxt
+            i += 2
+        elif arg == "--tenant":
+            tenant = nxt or None
+            i += 2
+        elif arg == "--format":
+            fmt = nxt
+            i += 2
+        elif arg == "--write-fragment":
+            fragment = nxt
+            i += 2
+        elif arg == "--settings":
+            settings_path = nxt
+            i += 2
+        elif arg == "--public":
+            print(json.dumps(public_registry(tenant), indent=2))
+            return
+        else:
+            _die(f"unknown argument {arg}")
+    if fragment:
+        write_fragment(fragment, tenant, settings_path)
+        return
+    _emit(role, tenant, fmt)
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except RegistryError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
