@@ -14,7 +14,16 @@ Inputs to `build_session_context(card, ...)`:
 | Input | Meaning |
 |---|---|
 | `card` | compiler card dict (CARD.md parsed, or dna-card JSON) |
-| `sid_id`, `sid_version` (`sid/0.1`), `sid_verified` | SID reference. Cryptographic SID verification lives in the sid repo; the caller attests `sid_verified`. Claiming verified without an id fails closed. |
+| `sid_id`, `sid_version` (`sid/0.1`), `sid_verified` | SID reference. Cryptographic SID verification lives in the sid repo; the caller attests `sid_verified`. Claiming verified without an id fails closed.
+
+`sid_id` is the certificate `id` verbatim: `^sid_[a-z0-9][a-z0-9-]*$`,
+max 96 chars (same for sid/0.1 and sid/0.2). Set `sid_verified=true`
+ONLY on a verifier ok — TS `verifySid(cert, previous?)`
+(`implementations/typescript/src/sid.ts`, import `dist/sid.js`) or
+Python `verify_sid(cert, previous=None)` (`implementations/python/sid.py`):
+conformant = schema validates AND verifier ok; pass `previous` for v>1
+chain checks. Verifier ok proves integrity, not liveness — gate on
+cert `status=="live"` separately if verified must imply a live agent. |
 | `channels` | subset of `messaging, phone, video, transaction` (default all) |
 | `requested_tools`, `tool_allowlist`, `policy_seed` | optional scoped-grant request + compiler artifacts |
 | `ttl_seconds`, `now`, `session_id`, `birth_receipt_id` | issuance controls |

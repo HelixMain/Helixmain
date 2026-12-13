@@ -7,8 +7,14 @@
 #      functions the Mentalism gate recomputes in SparkGatekeeper),
 #   2. the SID identity reference (sid_id / sid_version; SID cryptographic
 #      verification itself lives in the sid repo — the caller attests
-#      sid_verified, and issuance fails closed if it claims verified with
-#      no sid_id),
+#      sid_verified — set ONLY on a verifier ok, never from presence of an
+#      id: TS verifySid(cert, previous?) implementations/typescript/src/sid.ts
+#      (import dist/sid.js), or Python verify_sid(cert, previous=None) in
+#      implementations/python/sid.py. Conformant = schema validates AND
+#      verifier ok; pass previous for v>1 chain checks. Verifier ok proves
+#      integrity, not liveness — gate on cert status=="live" separately if
+#      sid_verified must imply a live agent. Issuance fails closed if
+#      verified is claimed without a (well-formed) sid_id),
 #   3. the ONE minipae memory namespace for this card: mem/card/<card_id>
 #      (see REPOS.md: mem/card/<id>/* lives in minipae),
 #   4. a scoped PolicyDecision grant, deny by default.
@@ -21,6 +27,7 @@
 
 from __future__ import annotations
 
+import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -37,6 +44,12 @@ __all__ = [
 ]
 
 CHANNELS = ("messaging", "phone", "video", "transaction")
+
+# SID certificate id format (sid repo schema + both verifiers, sid/0.1 and
+# sid/0.2): literal "sid_" + lowercase slug, max 96 chars. Distinct from the
+# cert hash / acting_hash (64-hex) and from npub; the birth-event d-tag is
+# this same id. Routed by Bino from the SID steward.
+SID_ID_RE = re.compile(r"^sid_[a-z0-9][a-z0-9-]*$")
 
 
 class SessionContextError(ValueError):
@@ -148,6 +161,8 @@ def build_session_context(
     raises SessionContextError if the card hashes do not verify, or if SID
     verification is claimed without a sid_id."""
     verification = verify_card(card)
+    if sid_id is not None and not (len(sid_id) <= 96 and SID_ID_RE.match(sid_id)):
+        raise SessionContextError(f"malformed sid_id (want ^sid_[a-z0-9][a-z0-9-]*$, max 96 chars): {sid_id!r}")
     if sid_verified and not sid_id:
         raise SessionContextError("sid_verified claimed without sid_id: refusing to issue session context")
     unknown = [c for c in channels if c not in CHANNELS]

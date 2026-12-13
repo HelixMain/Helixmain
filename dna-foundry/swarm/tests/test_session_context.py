@@ -84,3 +84,12 @@ def test_matches_contract_schema():
 def test_namespace_rejects_path_tricks():
     with pytest.raises(SessionContextError):
         memory_namespace_for("../evil")
+
+
+def test_malformed_sid_id_fails_closed():
+    for bad in ["SID_Oracle-7", "oracle-7", "sid_", "sid_oracle_7", "x" * 97]:
+        with pytest.raises(SessionContextError):
+            build_session_context(CARD, sid_id=bad, sid_verified=True, now=NOW)
+    # canonical SID-steward example passes format validation
+    ctx = build_session_context(CARD, sid_id="sid_oracle-7", sid_verified=True, now=NOW)
+    assert ctx["sid"] == {"id": "sid_oracle-7", "version": "sid/0.1", "verified": True}
