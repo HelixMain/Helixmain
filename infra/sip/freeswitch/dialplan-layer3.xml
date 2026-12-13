@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Layer 3 dialplan TEMPLATE: inbound DID -> company slug -> the same
+     agent core as Layers 1-2 (SID/CARD/memory/policy via SessionContext).
+     The media/agent bridge target is LOOPBACK ONLY
+     (127.0.0.1:$${layer3_bridge_port}); if that port is unset/off the call
+     is refused, never routed to a public unauthenticated /chat.
+     DID->company mapping is data, not code: set it in the protected host
+     config (dialplan JSON/DB) at provisioning time. Placeholders below
+     ($${layer3_did_...}) show the shape only. -->
+<include>
+  <context name="layer3-inbound">
+    <extension name="layer3-did-to-agent">
+      <condition field="destination_number" expression="^(\d{3,15})$">
+        <action application="set" data="layer3_did=$1"/>
+        <!-- Resolve company/card from the DID in host-side data, then
+             stamp the SessionContext inputs the agent core loads first:
+             card_id, mem/card/<card_id> namespace, acting_hash grant.
+             Mapping lookup itself is provisioning data (not in-repo). -->
+        <action application="set" data="layer3_bridge=http://127.0.0.1:$${layer3_bridge_port}"/>
+        <action application="log" data="INFO Layer3 DID=${layer3_did} -> bridge=${layer3_bridge}"/>
+        <!-- Hand media+signalling to the loopback agent bridge. Replace
+             with the Agent-Voice/FreeSWITCH app endpoint agreed with
+             that steward; do NOT point this at a public URL. -->
+        <action application="sofia" data="loopback/${layer3_did}@127.0.0.1:$${layer3_bridge_port}"/>
+      </condition>
+    </extension>
+    <extension name="layer3-refuse-unknown">
+      <condition>
+        <action application="decline" data="unknown Layer3 DID"/>
+      </condition>
+    </extension>
+  </context>
+</include>

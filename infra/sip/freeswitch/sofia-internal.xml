@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Layer 3 (SIP number door) — FreeSWITCH Sofia internal profile TEMPLATE.
+     Scaffold only: no carrier gateway is defined here and no credentials
+     are embedded. The real trunk + number are blocked-on-user (carrier
+     credentials + number purchase approval via Bino). Bind stays on the
+     host address FreeSWITCH should listen on for the trunk side; the
+     agent core behind it is loopback-only (see dialplan-layer3.xml).
+     Install: copy into /etc/freeswitch/sip_profiles/ on the host, set the
+     $${...} vars in vars.xml from the protected env, then require the
+     trunk gateway block below once (and only once) credentials exist. -->
+<include>
+  <profile name="internal-layer3">
+    <settings>
+      <param name="debug" value="0"/>
+      <!-- Trunk-facing listen. Restrict further at the host firewall to
+           the carrier's signalling ranges once the trunk exists. -->
+      <param name="sip-port" value="$${layer3_sip_port}"/>
+      <param name="bind-server-ip" value="$${local_ip_v4}"/>
+      <param name="ext-rtp-ip" value="auto-nat"/>
+      <param name="ext-sip-ip" value="auto-nat"/>
+      <param name="auth-calls" value="false"/>
+      <param name="inbound-codec-prefs" value="PCMU,PCMA,OPUS"/>
+      <param name="outbound-codec-prefs" value="PCMU,PCMA,OPUS"/>
+    </settings>
+    <gateways>
+      <!-- TRUNK GATEWAY — SCAFFOLD, INTENTIONALLY COMMENTED OUT.
+           No carrier credentials exist in-repo. When the user provides
+           them, uncomment and supply values ONLY from the protected
+           host env (never committed):
+             $${layer3_trunk_realm}  e.g. sip.carrier.example
+             $${layer3_trunk_user}   carrier username / account id
+             $${layer3_trunk_pass}   secret, from protected env file
+             $${layer3_trunk_proxy}  carrier outbound proxy
+      <gateway name="layer3-carrier">
+        <param name="realm" value="$${layer3_trunk_realm}"/>
+        <param name="username" value="$${layer3_trunk_user}"/>
+        <param name="password" value="$${layer3_trunk_pass}"/>
+        <param name="proxy" value="$${layer3_trunk_proxy}"/>
+        <param name="register" value="true"/>
+        <param name="retry-seconds" value="30"/>
+      </gateway>
+      -->
+    </gateways>
+  </profile>
+</include>

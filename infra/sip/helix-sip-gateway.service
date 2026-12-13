@@ -1,0 +1,19 @@
+[Unit]
+Description=Helix Layer 3 SIP gateway (FreeSWITCH) — scaffold template
+After=network-online.target
+Wants=network-online.target
+# SCAFFOLD: install only on a host where FreeSWITCH is provisioned and
+# the Layer 3 trunk env (protected, see README) exists. The local proof
+# endpoint (sip_endpoint.py) is NOT run by this unit.
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/helix/layer3.env
+ExecStart=/usr/bin/freeswitch -nonat
+Restart=always
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
