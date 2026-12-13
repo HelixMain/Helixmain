@@ -241,10 +241,32 @@ const HELIX_COMPANIES = process.env.HELIX_CARD_ROOT || "/etc/helix/companies";
 // AGENT_VOICE_ROUTES — JSON map of companyId → agent-voice HTTP base URL.
 // Example: {"santinos":"http://localhost:31001","demo-barber":"http://localhost:31002"}
 // When a company has an entry, call-message proxies to agent-voice instead of aiGateway.
+//
+// Loopback-only bridge decision (P1-11): the agent-voice HTTP bridge
+// (/chat, /prompt) is enabled loopback-only or explicitly off — never an
+// unauthenticated public endpoint. Entries pointing at non-loopback hosts
+// are dropped at parse time so a misconfigured route can never make this
+// API call (or expose) a public bridge. Provisioning writes the decision
+// explicitly per company (AGENT_VOICE_HTTP_BRIDGE in the voice env).
+function isLoopbackBridgeUrl(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    return u.protocol === "http:" &&
+      (u.hostname === "127.0.0.1" || u.hostname === "localhost" || u.hostname === "::1");
+  } catch {
+    return false;
+  }
+}
 const AGENT_VOICE_ROUTES: Record<string, string> = (() => {
   try {
     const raw = process.env.AGENT_VOICE_ROUTES?.trim();
-    return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    const parsed = raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    const routes: Record<string, string> = {};
+    for (const [companyId, base] of Object.entries(parsed)) {
+      if (isLoopbackBridgeUrl(String(base))) routes[companyId] = String(base).replace(/\/$/, "");
+      else console.warn(`AGENT_VOICE_ROUTES: dropping non-loopback bridge URL for ${companyId}`);
+    }
+    return routes;
   } catch {
     return {};
   }

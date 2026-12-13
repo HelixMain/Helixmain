@@ -11,6 +11,7 @@
 #           [--sla "within 24 hours"] [--policy-donts "never do X|never do Y"]
 #           [--seckey <hex>] adopt an existing identity instead of generating one
 #   update  --id <slug> [same optional fields; a field not passed keeps its value]
+#           [--bridge <loopback|off>]  voice HTTP bridge decision (default loopback)
 #   reload  --id <slug>
 #   status  [--id <slug>]
 #   qr      --id <slug>
@@ -23,6 +24,12 @@ set -euo pipefail
 VPS="hostinger"
 HELIX_DIR="/etc/helix/companies"
 RELAY="wss://omokoda.duckdns.org:3443"
+# Protected minipae memory relays (default: the same relay as signalling).
+NIPAE_RELAYS="${HELIX_NIPAE_RELAYS:-$RELAY}"
+# HTTP bridge decision, written explicitly into every generated env:
+# loopback-only (default) or off. Never unauthenticated-public. Override:
+#   HELIX_VOICE_BRIDGE=off helix-onboard create ...   (or --bridge off)
+VOICE_BRIDGE="${HELIX_VOICE_BRIDGE:-loopback}"
 CALLER_BASE="https://helixmain.duckdns.org/call/"
 SPARK_BASE="https://omokoda.duckdns.org/spark/"
 COMPILER="/root/helixmain/dna-foundry/compiler"
@@ -42,6 +49,7 @@ usage() {
 die() { echo "ERROR: $*" >&2; exit 1; }
 
 require_id() {
+  [[ "$VOICE_BRIDGE" == "loopback" || "$VOICE_BRIDGE" == "off" ]] || die "--bridge/HELIX_VOICE_BRIDGE must be 'loopback' or 'off', got '$VOICE_BRIDGE'"
   [[ -z "${OPT_ID:-}" ]] && die "--id is required"
   [[ "$OPT_ID" =~ ^[a-z0-9-]+$ ]] || die "--id must be lowercase alphanumeric/hyphens, got: $OPT_ID"
 }
@@ -68,6 +76,7 @@ parse_args() {
       --sla)          OPT_SLA="$2";          shift 2 ;;
       --policy-donts) OPT_POLICY_DONTS="$2"; shift 2 ;;
       --seckey)       OPT_SECKEY="$2";       shift 2 ;;
+      --bridge)       VOICE_BRIDGE="$2";     shift 2 ;;
       *) die "Unknown option: $1" ;;
     esac
   done
@@ -107,6 +116,46 @@ combined = d5 + [0]*6
 pm = polymod(hrp_expand('npub') + combined) ^ 1
 ck = [(pm >> (5*(5-i))) & 31 for i in range(6)]
 print('npub' + '1' + ''.join(CHARSET[x] for x in d5 + ck))
+PYEOF
+}
+
+# Generate nsec bech32 from secret-key hex using Python on VPS.
+# The result is captured into a shell variable and written only into the
+# protected (0600) env file on the VPS — never echoed to terminal/logs.
+derive_nsec() {
+  local sk_hex="$1"
+  ssh "$VPS" python3 - "$sk_hex" << 'PYEOF'
+import sys
+sk_hex = sys.argv[1]
+sk = bytes.fromhex(sk_hex)
+CHARSET = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l'
+GEN = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3]
+def polymod(v):
+    chk = 1
+    for b in v:
+        t = chk >> 25
+        chk = (chk & 0x1ffffff) << 5 ^ b
+        for i in range(5):
+            chk ^= GEN[i] if ((t >> i) & 1) else 0
+    return chk
+def hrp_expand(h):
+    return [ord(c) >> 5 for c in h] + [0] + [ord(c) & 31 for c in h]
+def conv(data, fb, tb):
+    acc = bits = 0; ret = []
+    for v in data:
+        acc = ((acc << fb) | v) & 0xffffffff
+        bits += fb
+        while bits >= tb:
+            bits -= tb
+            ret.append((acc >> bits) & ((1 << tb) - 1))
+    if bits:
+        ret.append((acc << (tb - bits)) & ((1 << tb) - 1))
+    return ret
+d5 = conv(sk, 8, 5)
+combined = d5 + [0]*6
+pm = polymod(hrp_expand('nsec') + combined) ^ 1
+ck = [(pm >> (5*(5-i))) & 31 for i in range(6)]
+print('nsec' + '1' + ''.join(CHARSET[x] for x in d5 + ck))
 PYEOF
 }
 
@@ -489,6 +538,9 @@ cmd_create() {
   fi
   NPUB="$(derive_npub "$PK_HEX")"
   echo "    npub: $NPUB"
+  # Per-company memory key, derived from this company's own seckey and
+  # written only into the protected env file below — never printed.
+  NSEC="$(derive_nsec "$SK_HEX")"
 
   # 3. Write identity and seckey
   ssh "$VPS" "echo '${SK_HEX}' > '${card_dir}/seckey' && chmod 600 '${card_dir}/seckey'"
@@ -518,7 +570,13 @@ AGENT_VOICE_STATE=/var/lib/helix/${id}
 AGENT_VOICE_CARD=${card_dir}/CARD.md
 AGENT_VOICE_SECKEY=${SK_HEX}
 DEEPSEEK_API_KEY=${DEEPSEEK_KEY}
+NIPAE_NSEC=${NSEC}
+NIPAE_OWNER=${NPUB}
+NIPAE_NAMESPACE=mem/card/${id}
+NIPAE_RELAYS=${NIPAE_RELAYS}
+AGENT_VOICE_HTTP_BRIDGE=${VOICE_BRIDGE}
 ENVEOF
+  ssh "$VPS" "chmod 600 '${card_dir}/env'"
 
   # 7. Write systemd unit
   local svc_name="agent-voice-${id}"

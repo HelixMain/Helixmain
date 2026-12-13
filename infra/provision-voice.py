@@ -34,6 +34,12 @@ from typing import NoReturn
 
 COMPANIES = os.environ.get("HELIX_COMPANIES", "/etc/helix/companies")
 RELAY = os.environ.get("HELIX_VOICE_RELAY", "wss://omokoda.duckdns.org:3443")
+# Memory relays default to the signalling relay; override per deployment.
+NIPAE_RELAYS = os.environ.get("HELIX_NIPAE_RELAYS", RELAY)
+# HTTP bridge decision, explicit in every generated env: the agent-voice
+# HTTP bridge (e.g. /chat, /prompt) is either loopback-only or off.
+# Never unauthenticated-public. Invalid values fail provisioning closed.
+VOICE_BRIDGE = os.environ.get("HELIX_VOICE_BRIDGE", "loopback")
 SETTINGS = os.environ.get("HELIX_SETTINGS", "/etc/helix/settings.json")
 STATE_ROOT = os.environ.get("HELIX_STATE_ROOT", "/var/lib/helix")
 SYSTEMD_DIR = "/etc/systemd/system"
@@ -90,11 +96,30 @@ def _conv(data: list[int], fb: int, tb: int) -> list[int]:
     return ret
 
 
-def npub_of(pk_hex: str) -> str:
-    d5 = _conv(list(bytes.fromhex(pk_hex)), 8, 5)
-    pm = _polymod(_hrp_expand("npub") + d5 + [0] * 6) ^ 1
+def _bech32(hrp: str, payload_hex: str) -> str:
+    d5 = _conv(list(bytes.fromhex(payload_hex)), 8, 5)
+    pm = _polymod(_hrp_expand(hrp) + d5 + [0] * 6) ^ 1
     ck = [(pm >> (5 * (5 - i))) & 31 for i in range(6)]
-    return "npub1" + "".join(CHARSET[x] for x in d5 + ck)
+    return f"{hrp}1" + "".join(CHARSET[x] for x in d5 + ck)
+
+
+def npub_of(pk_hex: str) -> str:
+    return _bech32("npub", pk_hex)
+
+
+def nsec_of(sk_hex: str) -> str:
+    """Per-company nsec, derived from the company's OWN seckey.
+
+    Memory identity is card-scoped: each business gets its own nsec keyed
+    to its own identity file — never one unscoped platform key shared
+    across businesses (which would merge every tenant's memory)."""
+    return _bech32("nsec", sk_hex)
+
+
+def voice_bridge() -> str:
+    if VOICE_BRIDGE not in ("loopback", "off"):
+        die(f"HELIX_VOICE_BRIDGE must be 'loopback' or 'off', got {VOICE_BRIDGE!r}")
+    return VOICE_BRIDGE
 
 
 # ── inputs ────────────────────────────────────────────────────────────────────
@@ -160,13 +185,19 @@ def write_identity(slug: str, sk: str, pk: str, npub: str) -> str:
     return "identity: written (sk/pk/npub)"
 
 
-def write_env(slug: str, force: bool) -> str:
+def write_env(slug: str, force: bool, npub: str = "") -> str:
     d = company_dir(slug)
     p = os.path.join(d, "env")
     if os.path.isfile(p) and not force:
         return "env: present (kept)"
     sk = load_seckey(slug)
     key = llm_key()
+    bridge = voice_bridge()
+    # Protected minipae memory env (P1-8): the env file is the protected
+    # store (chmod 0600 below, never printed). NIPAE_NSEC is derived from
+    # THIS company's seckey; NIPAE_OWNER is its public npub; the namespace
+    # is the one card-scoped minipae namespace; absent any of these the
+    # agent's memory silently disables, which is exactly the gap closed.
     body = (
         f"LLM_API_KEY={key}\n"
         f"LLM_BASE_URL=https://api.deepseek.com/v1\n"
@@ -176,6 +207,11 @@ def write_env(slug: str, force: bool) -> str:
         f"AGENT_VOICE_CARD={d}/CARD.md\n"
         f"AGENT_VOICE_SECKEY={sk}\n"
         f"DEEPSEEK_API_KEY={key}\n"
+        f"NIPAE_NSEC={nsec_of(sk)}\n"
+        f"NIPAE_OWNER={npub}\n"
+        f"NIPAE_NAMESPACE=mem/card/{slug}\n"
+        f"NIPAE_RELAYS={NIPAE_RELAYS}\n"
+        f"AGENT_VOICE_HTTP_BRIDGE={bridge}\n"
     )
     with open(p, "w") as fh:
         fh.write(body)
@@ -229,14 +265,31 @@ def activate(slug: str) -> str:
 
 # ── main ─────────────────────────────────────────────────────────────────────
 
+def env_names(slug: str) -> dict[str, str]:
+    """Env var NAMES -> values for non-secret config only (bridge). Secret
+    values (keys, NIPAE_NSEC) are never returned or printed."""
+    p = os.path.join(company_dir(slug), "env")
+    out: dict[str, str] = {}
+    if os.path.isfile(p):
+        for line in open(p):
+            if "=" in line:
+                k, v = line.strip().split("=", 1)
+                out[k] = v
+    return out
+
+
 def cmd_check(slug: str) -> None:
     d = company_dir(slug)
     ident = os.path.isfile(os.path.join(d, "identity"))
     sec = os.path.isfile(os.path.join(d, "seckey"))
     unit = os.path.isfile(os.path.join(SYSTEMD_DIR, f"agent-voice-{slug}.service"))
     npub = existing_npub(slug)
+    names = env_names(slug)
+    nipae = all(k in names for k in ("NIPAE_NSEC", "NIPAE_OWNER", "NIPAE_NAMESPACE", "NIPAE_RELAYS"))
     print(f"{slug}: identity={'Y' if ident else 'N'} seckey={'Y' if sec else 'N'} "
-          f"unit={'Y' if unit else 'N'} card={'Y' if has_card(slug) else 'N'} npub={npub[:20] or '-'}")
+          f"unit={'Y' if unit else 'N'} card={'Y' if has_card(slug) else 'N'} npub={npub[:20] or '-'} "
+          f"env={'Y' if names else 'N'} nipae_env={'Y' if nipae else 'N'} "
+          f"bridge={names.get('AGENT_VOICE_HTTP_BRIDGE', 'missing')}")
 
 
 def cmd_provision(slug: str, force: bool) -> None:
@@ -254,7 +307,7 @@ def cmd_provision(slug: str, force: bool) -> None:
     print(f"{slug}:")
     print(f"  npub: {npub}")
     print(f"  {write_identity(slug, sk, pk, npub)}")
-    print(f"  {write_env(slug, force)}")
+    print(f"  {write_env(slug, force, npub)}")
     print(f"  {write_unit(slug, force)}")
     print(f"  {activate(slug)}")
     if not has_card(slug):
