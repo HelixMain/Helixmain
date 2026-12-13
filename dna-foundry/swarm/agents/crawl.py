@@ -31,7 +31,7 @@ BUCKET_PATTERNS: list[tuple[str, str]] = [
 
 # agent -> buckets it owns
 OWNERSHIP = {
-    "extractor:website": ["home", "about"],
+    "extractor:website": ["home", "about", "contact"],
     "extractor:documents": ["policies", "faq"],
     "extractor:reviews": ["reviews"],
     "extractor:strategy": ["offerings", "pricing", "about"],

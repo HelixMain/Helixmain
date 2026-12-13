@@ -42,7 +42,7 @@ CARDS_DIR = SWARM.parent / "cards"
 
 # field path -> merge strategy
 _SCALAR_FIELDS = {
-    "identity.name", "identity.tagline", "identity.location", "identity.mission",
+    "identity.name", "identity.tagline", "identity.location", "identity.phone", "identity.mission",
     "identity.founded", "identity.elevator_pitch",
     "operations.hours", "operations.systems",
     "voice.tone", "voice.sample_phrases", "voice.donts", "voice.personality",
@@ -221,7 +221,12 @@ def cmd_extract(args) -> Path:
     # keep the same card id across versions of one org's lineage? No:
     # each version is content-addressed; lineage links via previous_version.
 
-    ctx = {"url": args.url, "run_id": run_id}
+    try:
+        plan = crawl_plan(args.url)
+    except Exception as e:  # planner is best-effort; agents fall back to the homepage
+        print(f"[orchestrator] crawl plan failed ({e}); agents will use the homepage only")
+        plan = {}
+    ctx = {"url": args.url, "run_id": run_id, "crawl_plan": plan}
     order = [WebsiteExtractor, DocumentsExtractor, ReviewsExtractor, StrategyExtractor, VisualExtractor, CompetitorExtractor]
     all_findings: list[Finding] = []
     for cls in order:

@@ -16,7 +16,12 @@ _SKIP = {"home", "menu", "about", "about us", "contact", "contact us", "blog", "
          "shop", "shop now", "order", "order online", "order now",
          "order online now", "products", "store", "services",
          "view menu", "see the full menu", "see full menu", "full menu",
-         "view our menu"}
+         "view our menu", "our menu", "learn more"}
+
+# CTA link labels are navigation, not offerings: "VIEW OUR MENU for X",
+# "order catering", "join the club" point at an offering, they are not one.
+_CTA_PREFIXES = ("view ", "see ", "learn more", "order ", "sign up", "follow ",
+                 "get the ", "get our", "join ")
 
 
 
@@ -26,6 +31,8 @@ def run(ctx):
     for href, label in links(html):
         lab = label.strip()
         if not lab or len(lab) > 40 or lab.lower() in _SKIP or lab.lower() in seen:
+            continue
+        if lab.lower().startswith(_CTA_PREFIXES):
             continue
         if looks_like_noise(lab):
             continue

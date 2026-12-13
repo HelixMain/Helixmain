@@ -7,7 +7,7 @@ SKILL = {
     "name": "contact_info",
     "version": "1.0.0",
     "description": "Extract phone, email, street address and infer contact channels.",
-    "fields": ["identity.location", "operations.channels"],
+    "fields": ["identity.phone", "identity.location", "operations.channels"],
 }
 
 _PHONE = re.compile(r"(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}")
@@ -29,6 +29,9 @@ def run(ctx):
         channels.append("email")
     if channels:
         out.append(Finding("operations.channels", channels, 0.9, [url]))
+    if phones:
+        phone = re.sub(r"^1[-.\s]", "", phones[0].strip())
+        out.append(Finding("identity.phone", phone, 0.85, [url]))
     m = _ADDR.search(text)
     if m:
         out.append(Finding("identity.location", m.group(0).strip(), 0.7, [url]))

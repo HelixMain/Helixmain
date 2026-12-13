@@ -17,10 +17,10 @@ class WebsiteExtractor(ExtractorAgent):
     def run(self, ctx: dict) -> list[Finding]:
         plan = ctx.get("crawl_plan") or {}
         urls = pages_for_agent(plan, self.name) if plan else [ctx["url"]]
-        self.think(f"Owning {len(urls)} pages (home + about). Identity comes from the owner's own words.")
+        self.think(f"Owning {len(urls)} pages (home + about + contact). Identity comes from the owner's own words.")
 
         pages: dict[str, str] = {}
-        for u in urls[:3]:
+        for u in urls[:5]:
             got = fetch(u)
             if got:
                 pages[got[0]] = got[1]
@@ -46,8 +46,12 @@ class WebsiteExtractor(ExtractorAgent):
         findings += self.act("headings", {**page_ctx, "has_tagline": tagline_known})
 
         self.think("Contact block, hours, and platform fingerprints ground operations in facts.")
-        findings += self.act("contact_info", page_ctx)
-        findings += self.act("hours_patterns", page_ctx)
+        # Phone/hours/address often live on a /locations/ or /contact/ page,
+        # not the homepage — run these skills on every owned page.
+        for page_url, page_html in pages.items():
+            pctx = {"html": page_html, "url": page_url}
+            findings += self.act("contact_info", pctx)
+            findings += self.act("hours_patterns", pctx)
         findings += self.act("systems_detect", page_ctx)
 
         self.think("Word choice across owned pages is the cheapest honest signal of voice.")
