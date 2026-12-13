@@ -173,6 +173,40 @@ def has_card(slug: str) -> bool:
     return os.path.isfile(os.path.join(d, "card.json")) or os.path.isfile(os.path.join(d, "CARD.md"))
 
 
+def card_id_for(slug: str) -> str:
+    """The company's CARD id — NOT necessarily the slug.
+
+    Agent-Voice confirmed nothing reads NIPAE_NAMESPACE on its side;
+    session_context.memory_namespace_for derives mem/card/<card_id>/
+    from the CARD id itself. The emitted env must therefore carry the
+    CARD's id (CARD.md frontmatter is canonical; card.json is its parsed
+    view) or it would be inert whenever slug != card_id. Falls back to
+    the slug only when no card exists yet."""
+    d = company_dir(slug)
+    md = os.path.join(d, "CARD.md")
+    if os.path.isfile(md):
+        in_frontmatter = False
+        for line in open(md):
+            if line.strip() == "---":
+                if in_frontmatter:
+                    break
+                in_frontmatter = True
+                continue
+            if in_frontmatter:
+                m = re.match(r"^id:\s*(\S+)\s*$", line)
+                if m:
+                    return m.group(1)
+    cj = os.path.join(d, "card.json")
+    if os.path.isfile(cj):
+        try:
+            cid = (json.load(open(cj)) or {}).get("id")
+            if cid:
+                return str(cid)
+        except Exception:
+            pass
+    return slug
+
+
 # ── writers ──────────────────────────────────────────────────────────────────
 
 def write_identity(slug: str, sk: str, pk: str, npub: str) -> str:
@@ -209,7 +243,7 @@ def write_env(slug: str, force: bool, npub: str = "") -> str:
         f"DEEPSEEK_API_KEY={key}\n"
         f"NIPAE_NSEC={nsec_of(sk)}\n"
         f"NIPAE_OWNER={npub}\n"
-        f"NIPAE_NAMESPACE=mem/card/{slug}\n"
+        f"NIPAE_NAMESPACE=mem/card/{card_id_for(slug)}\n"
         f"NIPAE_RELAYS={NIPAE_RELAYS}\n"
         f"AGENT_VOICE_HTTP_BRIDGE={bridge}\n"
     )

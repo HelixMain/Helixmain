@@ -90,5 +90,27 @@ class ProvisionVoiceEnvTests(unittest.TestCase):
         self.assertNotIn(mod.nsec_of(SK_A), text)
         self.assertNotIn("test-llm-key", text)
 
+    def test_namespace_uses_card_id_not_slug(self):
+        # Agent-Voice interface answer: session_context derives
+        # mem/card/<card_id>/ from the CARD id; slug may differ from card_id.
+        mod = load_module(self.companies)
+        d = make_company(self.companies, "acme", SK_A)
+        (d / "CARD.md").write_text("---\nformat: business-card/0.1\nid: dna_acme99\nversion: 1\n---\n# Acme\n")
+        mod.write_env("acme", force=False, npub="npub1acmetest")
+        env = (d / "env").read_text()
+        self.assertIn("NIPAE_NAMESPACE=mem/card/dna_acme99\n", env)
+        self.assertNotIn("NIPAE_NAMESPACE=mem/card/acme\n", env)
+        self.assertEqual(mod.card_id_for("acme"), "dna_acme99")
+
+    def test_namespace_falls_back_to_card_json_then_slug(self):
+        import json as _json
+        mod = load_module(self.companies)
+        d = make_company(self.companies, "beta", SK_B)
+        (d / "CARD.md").unlink()
+        (d / "card.json").write_text(_json.dumps({"id": "dna_beta7"}))
+        self.assertEqual(mod.card_id_for("beta"), "dna_beta7")
+        (d / "card.json").unlink()
+        self.assertEqual(mod.card_id_for("beta"), "beta")
+
 if __name__ == "__main__":
     unittest.main()
