@@ -9,7 +9,7 @@ MODULE_PATH = Path(__file__).with_name("provision-voice.py")
 SK_A = "11" * 32
 SK_B = "22" * 32
 
-def load_module(companies: str, bridge: str | None = None):
+def load_module(companies: str, bridge: str | None = None, extra_env: dict | None = None):
     os.environ["HELIX_COMPANIES"] = companies
     os.environ["HELIX_STATE_ROOT"] = companies + "-state"
     os.environ.pop("LLM_API_KEY", None)
@@ -18,10 +18,14 @@ def load_module(companies: str, bridge: str | None = None):
     os.environ["HELIX_PROVIDER_REGISTRY"] = ""
     os.environ.pop("HELIX_PROVIDER_REGISTRY_DEFAULTS", None)
     os.environ.pop("FAKE_LLM_KEY", None)
+    for _n in ("HELIX_AGENT_VOICE_PY", "HELIX_AGENT_VOICE_DIR", "HELIX_SYSTEMD_DIR", "HELIX_MINIPAE_DIR"):
+        os.environ.pop(_n, None)
     if bridge is None:
         os.environ.pop("HELIX_VOICE_BRIDGE", None)
     else:
         os.environ["HELIX_VOICE_BRIDGE"] = bridge
+    for _k, _v in (extra_env or {}).items():
+        os.environ[_k] = _v
     spec = importlib.util.spec_from_file_location("provision_voice_under_test", MODULE_PATH)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -106,6 +110,19 @@ class ProvisionVoiceEnvTests(unittest.TestCase):
         self.assertIn("NIPAE_NAMESPACE=mem/card/dna_acme99\n", env)
         self.assertNotIn("NIPAE_NAMESPACE=mem/card/acme\n", env)
         self.assertEqual(mod.card_id_for("acme"), "dna_acme99")
+
+    def test_host_paths_default_and_override(self):
+        mod = load_module(self.companies)
+        self.assertEqual(mod.VENV_PY, "/opt/agent-voice-venv/bin/python")
+        self.assertEqual(mod.AGENT_DIR, "/opt/agent-voice")
+        mod2 = load_module(self.companies, extra_env={
+            "HELIX_AGENT_VOICE_PY": "/opt/helixmain/venv/bin/python",
+            "HELIX_AGENT_VOICE_DIR": "/opt/helixmain/repos/agent-voice",
+        })
+        self.assertEqual(mod2.VENV_PY, "/opt/helixmain/venv/bin/python")
+        self.assertEqual(mod2.AGENT_DIR, "/opt/helixmain/repos/agent-voice")
+        os.environ.pop("HELIX_AGENT_VOICE_PY", None)
+        os.environ.pop("HELIX_AGENT_VOICE_DIR", None)
 
     def test_default_registry_keeps_current_endpoint(self):
         mod = load_module(self.companies)

@@ -42,9 +42,11 @@ NIPAE_RELAYS = os.environ.get("HELIX_NIPAE_RELAYS", RELAY)
 VOICE_BRIDGE = os.environ.get("HELIX_VOICE_BRIDGE", "loopback")
 SETTINGS = os.environ.get("HELIX_SETTINGS", "/etc/helix/settings.json")
 STATE_ROOT = os.environ.get("HELIX_STATE_ROOT", "/var/lib/helix")
-SYSTEMD_DIR = "/etc/systemd/system"
-VENV_PY = "/opt/agent-voice-venv/bin/python"
-AGENT_DIR = "/opt/agent-voice"
+SYSTEMD_DIR = os.environ.get("HELIX_SYSTEMD_DIR", "/etc/systemd/system")
+# Deployment paths differ per host (Contabo uses /opt/helixmain/...).
+# Defaults keep the original host's layout; override per deployment.
+VENV_PY = os.environ.get("HELIX_AGENT_VOICE_PY", "/opt/agent-voice-venv/bin/python")
+AGENT_DIR = os.environ.get("HELIX_AGENT_VOICE_DIR", "/opt/agent-voice")
 
 
 def die(msg: str, code: int = 1) -> NoReturn:
@@ -55,7 +57,8 @@ def die(msg: str, code: int = 1) -> NoReturn:
 # ── crypto: secp256k1 pubkey (minipae) + npub (bech32), same as helix-onboard ──
 
 def pubkey_hex(sk_hex: str) -> str:
-    for p in ("/opt/minipae", "/opt/agent-phone"):
+    candidates = [p for p in (os.environ.get("HELIX_MINIPAE_DIR", ""), "/opt/minipae", "/opt/agent-phone", "/opt/helixmain/repos/minipae", "/opt/helixmain/repos/agent-phone") if p]
+    for p in candidates:
         if p not in sys.path:
             sys.path.insert(0, p)
     import minipae  # noqa: E402
