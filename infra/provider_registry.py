@@ -43,10 +43,20 @@ FORBIDDEN_KEYS = {
 RAW_SECRET_RE = re.compile(r"(sk-[A-Za-z0-9]|nsec1|-----BEGIN)")
 LEGACY_REFS = {"env:LLM_API_KEY", "env:DEEPSEEK_API_KEY", "env:DEEPSEEK_KEY", None}
 SLOT_KEYS = {
-    "adapter", "base_url", "model", "tier", "tiers", "fallback",
+    "adapter", "kind", "base_url", "model", "tier", "tiers", "fallback",
     "credential_ref", "relays", "bridge", "enabled", "capabilities",
+    "max_output_tokens", "timeout_sec", "health",
 }
+HEALTH_KEYS = {"path", "method", "expect_status", "auth"}
 FALLBACK_KEYS = {"model", "enabled", "capabilities", "tier"}
+SUBSCRIPTION_KEYS = {"id", "label", "price_usd", "credential_ref", "enabled"}
+MEMORY_KEYS = {"scope", "namespace", "retention", "adapter"}
+DOC_KEYS = {"schema", "tenant", "providers", "scopes", "subscriptions", "memory", "notes"}
+ROLES = (
+    "llm", "image", "video", "jingle", "speech_tts", "speech_stt",
+    "embeddings", "memory", "telephony",
+)
+RETENTION_RE = re.compile(r"^(keep|session|ttl:[1-9][0-9]*[smhd])$")
 
 
 class RegistryError(Exception):
@@ -94,7 +104,29 @@ def _load_json(path: Path, label: str) -> dict[str, Any]:
     schema = doc.get("schema")
     if schema is not None and schema != SCHEMA:
         _die(f"{label} schema {schema!r} is not {SCHEMA}")
+    unknown = set(doc) - DOC_KEYS
+    if unknown:
+        # Fail closed. Ignoring a field we do not understand is how a `enabled: false`
+        # or a `scope: private` gets read as its opposite.
+        _die(f"{label} has unknown top-level fields: {', '.join(sorted(unknown))}")
+    _check_roles(doc.get("providers"), f"{label}.providers")
+    for aspect, scoped in (doc.get("scopes") or {}).items():
+        if not isinstance(scoped, dict):
+            _die(f"{label}.scopes.{aspect} must be an object")
+        _check_roles(scoped, f"{label}.scopes.{aspect}")
     return doc
+
+
+def _check_roles(providers: Any, where: str) -> None:
+    """The role list is closed. A typo would otherwise be a slot nobody serves,
+    and the caller would quietly use a different provider than the owner chose."""
+    if providers is None:
+        return
+    if not isinstance(providers, dict):
+        _die(f"{where} must be an object")
+    unknown = [role for role in providers if role not in ROLES]
+    if unknown:
+        _die(f"{where} names unknown role(s) {', '.join(sorted(unknown))}; known roles: {', '.join(ROLES)}")
 
 
 def _reject_raw_secrets(node: Any, where: str) -> None:
@@ -110,11 +142,44 @@ def _reject_raw_secrets(node: Any, where: str) -> None:
         _die(f"{where} contains a raw secret; use a credential_ref")
 
 
+def normalize_ref(ref: Any, where: str = "registry") -> Any:
+    """One spelling in memory: the string form.
+
+    The object form ({kind: env|file, name|path}) is what helix-agent emits; a
+    reader accepts it and normalises here so nothing downstream has to know there
+    are two ways to write the same reference. Neither form may carry a value.
+    """
+    if ref is None or isinstance(ref, str):
+        return ref
+    if not isinstance(ref, dict):
+        _die(f"{where} credential_ref must be a string or an object")
+    unknown = set(ref) - {"kind", "name", "path", "id"}
+    if unknown:
+        _die(f"{where} credential_ref has unknown fields: {', '.join(sorted(unknown))}")
+    kind = ref.get("kind")
+    if kind == "env":
+        name = ref.get("name")
+        if not isinstance(name, str):
+            _die(f"{where} credential_ref kind=env needs `name`")
+        return f"env:{name}"
+    if kind == "file":
+        path = ref.get("path")
+        if not isinstance(path, str) or not path:
+            _die(f"{where} credential_ref kind=file needs `path`")
+        return f"file:{path}"
+    if kind == "derived":
+        ident = ref.get("id") or ref.get("name")
+        if not isinstance(ident, str) or not ident:
+            _die(f"{where} credential_ref kind=derived needs `id`")
+        return f"derived:{ident}"
+    _die(f"{where} credential_ref kind {kind!r} is not env, file, or derived")
+
+
 def _check_ref(ref: Any, where: str) -> None:
     if ref is None:
         return
-    if not isinstance(ref, str) or not REF_RE.fullmatch(ref):
-        _die(f"{where} credential_ref {ref!r} is not env:, secret://, or derived:")
+    if not isinstance(ref, str) or not (REF_RE.fullmatch(ref) or ref.startswith("file:/")):
+        _die(f"{where} credential_ref {ref!r} is not env:, file:, secret://, or derived:")
 
 
 def _merge_slot(base: dict[str, Any], overlay: dict[str, Any], where: str) -> dict[str, Any]:
@@ -122,11 +187,66 @@ def _merge_slot(base: dict[str, Any], overlay: dict[str, Any], where: str) -> di
     if unknown:
         _die(f"{where} has unknown slot fields: {', '.join(sorted(unknown))}")
     merged = dict(base)
+    overlay = dict(overlay)
+    if "credential_ref" in overlay:
+        overlay["credential_ref"] = normalize_ref(overlay["credential_ref"], where)
+    kind = overlay.pop("kind", None)
+    if kind is not None:
+        # `kind` is helix-agent's word for `adapter`. One slot naming both is a
+        # contradiction; a higher layer naming `kind` over an inherited `adapter`
+        # is just an override, which is what layering is for.
+        same_layer = overlay.get("adapter")
+        if same_layer is not None and same_layer != kind:
+            _die(f"{where} names both adapter={same_layer!r} and kind={kind!r}; pick one")
+        overlay["adapter"] = kind
     merged.update(overlay)
     _check_ref(merged.get("credential_ref"), where)
     if "adapter" not in merged or not merged["adapter"]:
         _die(f"{where} is missing adapter")
+    _check_slot_limits(merged, where)
+    _check_health(merged.get("health"), where)
     return merged
+
+
+def _check_slot_limits(slot: dict[str, Any], where: str) -> None:
+    for key in ("max_output_tokens", "timeout_sec"):
+        value = slot.get(key)
+        if value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+            _die(f"{where} {key} must be a positive number")
+    caps = slot.get("capabilities")
+    if caps is not None and (not isinstance(caps, list) or any(not isinstance(c, str) for c in caps)):
+        _die(f"{where} capabilities must be a list of names")
+
+
+def _check_health(health: Any, where: str) -> None:
+    """`health` is how a provider that does not serve /models is probed honestly.
+
+    Absent means the generic probe. A block we do not fully understand is refused,
+    because a probe built on a half-read config reports on something else.
+    """
+    if health is None:
+        return
+    if not isinstance(health, dict):
+        _die(f"{where} health must be an object")
+    unknown = set(health) - HEALTH_KEYS
+    if unknown:
+        _die(f"{where} health has unknown fields: {', '.join(sorted(unknown))}")
+    path = health.get("path")
+    if not isinstance(path, str) or not path.startswith("/"):
+        _die(f"{where} health.path must be a path starting with /")
+    method = health.get("method", "GET")
+    if method not in ("GET", "HEAD"):
+        _die(f"{where} health.method must be GET or HEAD")
+    expect = health.get("expect_status")
+    if expect is not None:
+        values = expect if isinstance(expect, list) else [expect]
+        if not values or any(isinstance(v, bool) or not isinstance(v, int) or not 100 <= v <= 599 for v in values):
+            _die(f"{where} health.expect_status must be an HTTP status or a list of them")
+    auth = health.get("auth", "bearer")
+    if auth not in ("bearer", "none"):
+        _die(f"{where} health.auth must be bearer or none")
 
 
 def _read_optional(path: Path | None) -> dict[str, Any] | None:
@@ -240,9 +360,39 @@ def resolve_role(
         "credential_ref": merged.get("credential_ref"),
         "enabled": _slot_enabled(merged),
         "capabilities": _slot_capabilities(merged),
+        "max_output_tokens": merged.get("max_output_tokens"),
+        "timeout_sec": merged.get("timeout_sec"),
+        "health": normalize_health(merged.get("health")),
         "source": source,
         "tenant": tenant,
     }
+
+
+def normalize_health(health: Any) -> dict[str, Any] | None:
+    """One shape for a probe spec, or None for the generic GET /models."""
+    if health is None:
+        return None
+    expect = health.get("expect_status")
+    if expect is None:
+        expect = [200, 201, 204]
+    elif not isinstance(expect, list):
+        expect = [expect]
+    return {
+        "path": health["path"],
+        "method": health.get("method", "GET"),
+        "expect_status": list(expect),
+        "auth": health.get("auth", "bearer"),
+    }
+
+
+def health_spec(role: str, tenant: str | None = None) -> dict[str, Any]:
+    """What to call to test this role. Never a secret, never a guess."""
+    slot = resolve_role(role, tenant=tenant)
+    spec = slot.get("health")
+    if spec is None:
+        base = (slot.get("base_url") or "").rstrip("/")
+        spec = {"path": "/models", "method": "GET", "expect_status": [200, 201, 204], "auth": "bearer"}
+    return {**spec, "base_url": (slot.get("base_url") or "").rstrip("/"), "timeout_sec": slot.get("timeout_sec")}
 
 
 class SelectionError(RegistryError):
@@ -300,6 +450,9 @@ def select(
             "credential_ref": slot.get("credential_ref"),
             "capability": capability,
             "chosen": candidate.get("kind"),
+            "max_output_tokens": slot.get("max_output_tokens"),
+            "timeout_sec": slot.get("timeout_sec"),
+            "health": slot.get("health"),
             "fallback": slot.get("fallback") or [],
             "source": slot.get("source"),
             "tenant": tenant,
@@ -322,6 +475,48 @@ def select(
     )
 
 
+def memory_section(tenant: str | None = None) -> dict[str, Any] | None:
+    """Where an agent may keep memory for this company, or None if unconfigured.
+
+    `scope` is a boundary: private memory never enters a public bundle. A block
+    that is present but incomplete is refused rather than defaulted, because the
+    default that would apply (`public`? `private`?) decides who sees a customer's
+    data, and that is not a decision to make silently.
+    """
+    chosen: Any = None
+    source = None
+    for name, doc in load_layers(tenant):
+        if "memory" in doc:
+            chosen = doc.get("memory")
+            source = name
+    if chosen is None:
+        return None
+    if not isinstance(chosen, dict):
+        _die("memory must be an object")
+    unknown = set(chosen) - MEMORY_KEYS
+    if unknown:
+        _die(f"memory has unknown fields: {', '.join(sorted(unknown))}")
+    scope = chosen.get("scope")
+    if scope not in ("private", "public"):
+        _die("memory.scope must be private or public")
+    namespace = chosen.get("namespace")
+    if not isinstance(namespace, str) or not namespace or len(namespace) > 128:
+        _die("memory.namespace must be a non-empty string (max 128)")
+    retention = chosen.get("retention", "keep")
+    if not isinstance(retention, str) or not RETENTION_RE.fullmatch(retention):
+        _die(f"memory.retention {retention!r} must be keep, session, or ttl:N[s|m|h|d]")
+    adapter = chosen.get("adapter")
+    if adapter is not None and not isinstance(adapter, str):
+        _die("memory.adapter must be a string")
+    return {
+        "scope": scope,
+        "namespace": namespace,
+        "retention": retention,
+        "adapter": adapter,
+        "source": source,
+    }
+
+
 def active_subscriptions(tenant: str | None = None) -> list[dict[str, Any]]:
     """Last layer that sets subscriptions replaces the list. enabled only."""
     chosen: list[Any] | None = None
@@ -335,7 +530,11 @@ def active_subscriptions(tenant: str | None = None) -> list[dict[str, Any]]:
     for item in chosen or []:
         if not isinstance(item, dict):
             _die("subscription entries must be objects")
-        _check_ref(item.get("credential_ref"), f"subscription {item.get('id')}")
+        unknown = set(item) - SUBSCRIPTION_KEYS
+        if unknown:
+            _die(f"subscription {item.get('id')} has unknown fields: {', '.join(sorted(unknown))}")
+        _check_ref(normalize_ref(item.get("credential_ref"), f"subscription {item.get('id')}"),
+                   f"subscription {item.get('id')}")
         if item.get("enabled", True) is False:
             continue
         out.append({
@@ -353,6 +552,12 @@ def lookup_ref(ref: str | None) -> str:
         return ""
     if ref.startswith("env:"):
         return os.environ.get(ref[4:], "") or ""
+    if ref.startswith("file:"):
+        path = Path(ref[5:])
+        try:
+            return path.read_text().strip()
+        except OSError:
+            return ""
     if ref.startswith("secret://"):
         path = secrets_path()
         if path is None or not path.is_file():
@@ -433,9 +638,13 @@ def public_registry(tenant: str | None = None) -> dict[str, Any]:
             "adapter": slot["adapter"],
             "base_url": slot.get("base_url"),
             "model": slot.get("model"),
-            "fallback": slot.get("fallback") or [],
+            "fallback": [f["model"] for f in (slot.get("fallback") or [])],
+            "fallback_detail": slot.get("fallback") or [],
             "enabled": slot.get("enabled", True),
             "capabilities": slot.get("capabilities"),
+            "max_output_tokens": slot.get("max_output_tokens"),
+            "timeout_sec": slot.get("timeout_sec"),
+            "health": slot.get("health"),
             "credential_ref": ref,
             "hasCredential": bool(lookup_ref(ref)) if ref else False,
             "source": slot["source"],
@@ -447,7 +656,13 @@ def public_registry(tenant: str | None = None) -> dict[str, Any]:
             **item,
             "hasCredential": bool(lookup_ref(ref)) if ref else False,
         })
-    return {"schema": SCHEMA, "tenant": tenant, "providers": providers, "subscriptions": subs}
+    return {
+        "schema": SCHEMA,
+        "tenant": tenant,
+        "providers": providers,
+        "subscriptions": subs,
+        "memory": memory_section(tenant),
+    }
 
 
 def write_fragment(path: str, tenant: str | None, settings_path: str | None = None) -> None:
@@ -534,7 +749,16 @@ def main(argv: list[str]) -> None:
         # that silently checks one provider is how the others stay broken.
         results = [health.probe(role, tenant=tenant)] if role_given else health.probe_all(tenant)
         report = health.summarize(results)
-        print(json.dumps(report, indent=2))
+        if fmt == "text":
+            for item in results:
+                print(f"{item['role']:<12} {item['status']:<5} {item['code'] or '-':<26} {item['detail']}")
+            print(f"ok={report['ok']} complete={report['complete']} counts={report['counts']}")
+        else:
+            print(json.dumps(report, indent=2))
+        # Exit non-zero when something failed, so a script can gate on it. Skips do
+        # not fail the run: "not contacted" is a fact to report, not an incident.
+        if not report["ok"]:
+            sys.exit(1)
         return
     if select_mode:
         try:

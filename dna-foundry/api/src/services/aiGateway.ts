@@ -15,6 +15,13 @@ import * as fs from "fs/promises";
 import * as path from "path";
 import { CostEntry, costLog } from "./costLog";
 import { keyForProvider, resolveModel } from "./settings";
+import { selectSlot } from "./providerRegistry";
+import {
+  HttpError,
+  ProviderError,
+  fetchWithTimeout,
+  retryByCode,
+} from "./providerCall";
 // ---------------------------------------------------------------------------
 // Public types
 // ---------------------------------------------------------------------------
@@ -189,6 +196,7 @@ async function callOpenAICompat(
   temperature: number,
   maxTokens: number,
   jsonMode: boolean,
+  timeoutMs: number,
 ): Promise<ProviderResult> {
   const messages: Array<{ role: string; content: string }> = [];
   if (systemPrompt) messages.push({ role: "system", content: systemPrompt });
@@ -202,18 +210,23 @@ async function callOpenAICompat(
   };
   if (jsonMode) body.response_format = { type: "json_object" };
 
-  const res = await fetch(url, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${apiKey}`,
+  const res = await fetchWithTimeout(
+    url,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify(body),
     },
-    body: JSON.stringify(body),
-  });
+    timeoutMs,
+  );
 
   if (!res.ok) {
     const text = await res.text().catch(() => "");
-    throw new Error(`HTTP ${res.status} from ${url}: ${text.slice(0, 500)}`);
+    // HttpError carries the taxonomy code, so the retry loop never parses a message.
+    throw new HttpError(res.status, `HTTP ${res.status} from ${url}: ${text.slice(0, 300)}`);
   }
 
   const json = (await res.json()) as {
@@ -235,6 +248,7 @@ async function callAnthropic(
   userPrompt: string,
   temperature: number,
   maxTokens: number,
+  timeoutMs: number,
 ): Promise<ProviderResult> {
   const body: Record<string, unknown> = {
     model,
@@ -244,19 +258,23 @@ async function callAnthropic(
   };
   if (systemPrompt) body.system = systemPrompt;
 
-  const res = await fetch("https://api.anthropic.com/v1/messages", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-api-key": apiKey,
-      "anthropic-version": "2023-06-01",
+  const res = await fetchWithTimeout(
+    "https://api.anthropic.com/v1/messages",
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": apiKey,
+        "anthropic-version": "2023-06-01",
+      },
+      body: JSON.stringify(body),
     },
-    body: JSON.stringify(body),
-  });
+    timeoutMs,
+  );
 
   if (!res.ok) {
     const text = await res.text().catch(() => "");
-    throw new Error(`HTTP ${res.status} from Anthropic: ${text.slice(0, 500)}`);
+    throw new HttpError(res.status, `HTTP ${res.status} from Anthropic: ${text.slice(0, 300)}`);
   }
 
   const json = (await res.json()) as {
@@ -279,6 +297,7 @@ async function callGemini(
   userPrompt: string,
   temperature: number,
   maxTokens: number,
+  timeoutMs: number,
 ): Promise<ProviderResult> {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
 
@@ -297,15 +316,20 @@ async function callGemini(
     },
   };
 
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
+  const res = await fetchWithTimeout(
+    url,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    },
+    timeoutMs,
+  );
 
   if (!res.ok) {
     const text = await res.text().catch(() => "");
-    throw new Error(`HTTP ${res.status} from Gemini: ${text.slice(0, 500)}`);
+    // The Gemini key rides in the query string, so the message must not echo the URL.
+    throw new HttpError(res.status, `HTTP ${res.status} from Gemini: ${text.slice(0, 300)}`);
   }
 
   const json = (await res.json()) as {
@@ -344,7 +368,8 @@ async function callProvider(
   temperature: number,
   maxTokens: number,
   jsonMode: boolean,
-  orgId?: string,
+  orgId: string | undefined,
+  timeoutMs: number,
 ): Promise<ProviderResult> {
   switch (provider) {
     case "deepseek":
@@ -357,6 +382,7 @@ async function callProvider(
         temperature,
         maxTokens,
         jsonMode,
+        timeoutMs,
       );
     case "openai":
       return callOpenAICompat(
@@ -368,6 +394,7 @@ async function callProvider(
         temperature,
         maxTokens,
         jsonMode,
+        timeoutMs,
       );
     case "groq":
       return callOpenAICompat(
@@ -379,6 +406,7 @@ async function callProvider(
         temperature,
         maxTokens,
         jsonMode,
+        timeoutMs,
       );
     case "anthropic":
       return callAnthropic(
@@ -388,6 +416,7 @@ async function callProvider(
         userPrompt,
         temperature,
         maxTokens,
+        timeoutMs,
       );
     case "gemini":
       return callGemini(
@@ -397,6 +426,7 @@ async function callProvider(
         userPrompt,
         temperature,
         maxTokens,
+        timeoutMs,
       );
     case "openrouter":
       return callOpenAICompat(
@@ -408,6 +438,7 @@ async function callProvider(
         temperature,
         maxTokens,
         jsonMode,
+        timeoutMs,
       );
     case "mistral":
       return callOpenAICompat(
@@ -419,6 +450,7 @@ async function callProvider(
         temperature,
         maxTokens,
         jsonMode,
+        timeoutMs,
       );
     default: {
       // exhaustive check
@@ -464,7 +496,8 @@ async function repairJson(
   temperature: number,
   maxTokens: number,
   attempt: number,
-  orgId?: string,
+  orgId: string | undefined,
+  timeoutMs: number,
 ): Promise<{ text: string; attempts: number; extraTokensIn: number; extraTokensOut: number }> {
   let attempts = attempt;
   let extraTokensIn = 0;
@@ -493,6 +526,7 @@ async function repairJson(
       maxTokens,
       true,
       orgId,
+      timeoutMs,
     );
     extraTokensIn += result.tokensIn;
     extraTokensOut += result.tokensOut;
@@ -523,12 +557,13 @@ async function selfConsistency(
   userPrompt: string,
   maxTokens: number,
   jsonMode: boolean,
-  orgId?: string,
+  orgId: string | undefined,
+  timeoutMs: number,
 ): Promise<{ text: string; totalIn: number; totalOut: number }> {
   const TEMP = 0.7;
   const calls = await Promise.all(
     [0, 1, 2].map(() =>
-      callProvider(provider, model, systemPrompt, userPrompt, TEMP, maxTokens, jsonMode, orgId),
+      callProvider(provider, model, systemPrompt, userPrompt, TEMP, maxTokens, jsonMode, orgId, timeoutMs),
     ),
   );
 
@@ -572,18 +607,51 @@ const DEFAULT_MODEL = "deepseek-chat";
 const DEFAULT_TEMP = 0.7;
 const DEFAULT_MAX_TOKENS = 2048;
 
+/** Injectable so tests do not wait 250 ms to prove a retry happened. */
+let sleepMs: (ms: number) => Promise<void> = (ms) => new Promise<void>((r) => setTimeout(r, ms));
+
+export function setGatewaySleepForTests(fn: ((ms: number) => Promise<void>) | null): void {
+  sleepMs = fn ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms)));
+}
+
 export class AiGateway {
   async call(req: AiRequest): Promise<AiResponse> {
     // Per-business, per-aspect resolution: aspect override → business default
     // → account default → built-in. Explicit req.provider/model always win.
     const resolved = resolveModel(req.orgId, req.operationType);
     const provider: Provider = req.provider ?? resolved.provider;
-    const model = req.model ?? resolved.model;
+    let model = req.model ?? resolved.model;
     const modelSource = req.provider || req.model ? "explicit" : resolved.source;
     const temperature = req.temperature ?? DEFAULT_TEMP;
-    const maxTokens = req.maxTokens ?? DEFAULT_MAX_TOKENS;
     const jsonMode = req.jsonMode ?? false;
     const strategy = req.strategy ?? "standard";
+
+    // Registry-derived limits and timeout for the llm role. `selectSlot` refuses a
+    // role whose candidates are all disabled or lack the capability, which is the
+    // point: a provider the owner turned off must not be called by a fallback that
+    // never asked. When the tenant has its own registry entry, its model wins over
+    // the legacy settings resolver; otherwise settings keep their say, so nothing
+    // silently changes for an account that never wrote a registry file.
+    let registryTimeoutMs: number | undefined;
+    let cap: number | null = null;
+    try {
+      const slot = selectSlot("llm", req.orgId);
+      registryTimeoutMs = slot.timeout_sec ? Math.round(slot.timeout_sec * 1000) : undefined;
+      cap = slot.max_output_tokens;
+      if (slot.source !== "defaults" && slot.model && !req.model) {
+        model = slot.model;
+      }
+    } catch (err) {
+      // A refusal is the registry saying no (every candidate disabled, or the
+      // capability is gone) and must reach the caller as itself. Anything else
+      // means the registry could not be read, and the legacy key checks apply.
+      if (err instanceof ProviderError || (err instanceof Error && err.name === "SelectionError")) throw err;
+      registryTimeoutMs = undefined;
+      cap = null;
+    }
+    const timeoutMs = registryTimeoutMs ?? 30_000;
+    const attempts = 3;
+    const maxTokens = Math.min(req.maxTokens ?? DEFAULT_MAX_TOKENS, cap ?? Number.MAX_SAFE_INTEGER);
 
     // Apply CoT
     let systemPrompt = req.systemPrompt;
@@ -617,12 +685,19 @@ export class AiGateway {
     let tokensOut = 0;
     let text: string;
 
+    // Every provider request goes through retryByCode: a 429 or a 5xx is retried
+    // with a capped backoff, a 401 is final on the first attempt, and a timeout is
+    // a real deadline rather than a request that can hang a customer's chat.
     const doCall = async (prov: Provider, mod: string): Promise<ProviderResult> => {
-      if (strategy === "self_consistency") {
-        const r = await selfConsistency(prov, mod, systemPrompt, req.prompt, maxTokens, jsonMode, req.orgId);
-        return { text: r.text, tokensIn: r.totalIn, tokensOut: r.totalOut };
-      }
-      return callProvider(prov, mod, systemPrompt, req.prompt, temperature, maxTokens, jsonMode, req.orgId);
+      const run = async (): Promise<ProviderResult> => {
+        if (strategy === "self_consistency") {
+          const r = await selfConsistency(prov, mod, systemPrompt, req.prompt, maxTokens, jsonMode, req.orgId, timeoutMs);
+          return { text: r.text, tokensIn: r.totalIn, tokensOut: r.totalOut };
+        }
+        return callProvider(prov, mod, systemPrompt, req.prompt, temperature, maxTokens, jsonMode, req.orgId, timeoutMs);
+      };
+      const out = await retryByCode(run, { attempts, sleep: sleepMs });
+      return out.value;
     };
 
     let effectiveProvider: Provider = provider;
@@ -676,6 +751,7 @@ export class AiGateway {
         maxTokens,
         0,
         req.orgId,
+        timeoutMs,
       );
       text = repaired.text;
       repairAttempts = repaired.attempts;

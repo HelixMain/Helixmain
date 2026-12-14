@@ -97,3 +97,139 @@ test("python and typescript resolve the same fake provider", () => {
   assert.equal(ts.credential_ref, parsed.credential_ref);
   assert.equal(ts.source, parsed.source);
 });
+
+// --- The published contract (agent-os/contracts/provider-registry.md) --------
+
+function withTenant(doc) {
+  const companies = mkdtempSync(join(tmpdir(), "helix-reg-"));
+  const dir = join(companies, "acme");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "providers.json"), JSON.stringify(doc));
+  process.env.HELIX_COMPANIES = companies;
+  process.env.HELIX_COMPANIES_DIR = companies;
+  process.env.HELIX_PROVIDER_REGISTRY = "";
+  return companies;
+}
+
+function baseDoc(slot = {}) {
+  return {
+    schema: "helix.provider-registry/1",
+    providers: {
+      llm: {
+        adapter: "openai-compat",
+        base_url: "https://llm.example.test/v1",
+        model: "primary-model",
+        credential_ref: "env:FAKE_KEY",
+        ...slot,
+      },
+    },
+  };
+}
+
+test("FAIL CLOSED: an unknown top-level field is refused, not ignored", () => {
+  withTenant({ ...baseDoc(), providerz: {} });
+  assert.throws(() => registry.resolveSlot("llm", "acme"), /unknown top-level fields/);
+});
+
+test("FAIL CLOSED: an unknown slot field is refused", () => {
+  withTenant(baseDoc({ max_tokens: 100 }));
+  assert.throws(() => registry.resolveSlot("llm", "acme"), /unknown slot fields/);
+});
+
+test("FAIL CLOSED: an unknown role is refused because the list is closed", () => {
+  withTenant({ schema: "helix.provider-registry/1", providers: { speach_tts: { adapter: "x" } } });
+  assert.throws(() => registry.loadLayers("acme"), /unknown role/);
+});
+
+test("helix-agent's spellings are accepted: kind and the object credential_ref", () => {
+  withTenant({
+    schema: "helix.provider-registry/1",
+    providers: {
+      llm: {
+        kind: "anthropic",
+        base_url: "https://a.test",
+        model: "claude",
+        credential_ref: { kind: "env", name: "ANTHROPIC_KEY" },
+        max_output_tokens: 4096,
+        timeout_sec: 12,
+        health: { path: "/v1/healthz", method: "GET", expect_status: 200, auth: "bearer" },
+        capabilities: ["llm.chat"],
+      },
+    },
+  });
+  const slot = registry.resolveSlot("llm", "acme");
+  assert.equal(slot.adapter, "anthropic");
+  assert.equal(slot.credential_ref, "env:ANTHROPIC_KEY");
+  assert.equal(slot.max_output_tokens, 4096);
+  assert.equal(slot.timeout_sec, 12);
+  assert.deepEqual(slot.health, { path: "/v1/healthz", method: "GET", expect_status: [200], auth: "bearer" });
+  assert.deepEqual(slot.capabilities, ["llm.chat"]);
+  assert.equal(slot.enabled, true);
+});
+
+test("a malformed health block is refused rather than half-read", () => {
+  for (const [health, pattern] of [
+    [{ path: "nope" }, /health\.path/],
+    [{ path: "/h", method: "POST" }, /health\.method/],
+    [{ path: "/h", retries: 2 }, /unknown fields/],
+  ]) {
+    withTenant(baseDoc({ health }));
+    assert.throws(() => registry.resolveSlot("llm", "acme"), pattern, JSON.stringify(health));
+  }
+});
+
+test("selection skips a disabled primary and refuses when everything is off", () => {
+  withTenant(baseDoc({ enabled: false, fallback: ["backup-model"] }));
+  const chosen = registry.selectSlot("llm", "acme");
+  assert.equal(chosen.model, "backup-model");
+  assert.equal(chosen.chosen, "fallback");
+  assert.deepEqual(chosen.skipped, [{ model: "primary-model", reason: "disabled" }]);
+
+  withTenant(baseDoc({ enabled: false, fallback: [{ model: "backup-model", enabled: false }] }));
+  assert.throws(
+    () => registry.selectSlot("llm", "acme"),
+    (err) =>
+      err instanceof registry.SelectionError &&
+      err.code === "PORT_PROVIDER_ERROR" &&
+      err.skipped.length === 2,
+  );
+});
+
+test("a capability miss falls back, and refuses by name when nothing declares it", () => {
+  withTenant(baseDoc({
+    capabilities: ["llm.chat"],
+    fallback: [{ model: "vision-model", capabilities: ["llm.chat", "llm.vision"] }],
+  }));
+  const chosen = registry.selectSlot("llm", "acme", "llm.vision");
+  assert.equal(chosen.model, "vision-model");
+  assert.equal(chosen.skipped[0].reason, "capability_missing");
+
+  assert.throws(
+    () => registry.selectSlot("llm", "acme", "llm.audio"),
+    (err) => err.code === "PORT_UNSUPPORTED_CAPABILITY" && /llm\.audio/.test(err.message),
+  );
+});
+
+test("memory is a boundary: absent is null, and an unknown field is refused", () => {
+  withTenant(baseDoc());
+  assert.equal(registry.memorySection("acme"), null);
+
+  withTenant({ ...baseDoc(), memory: { scope: "private", namespace: "acme" } });
+  const mem = registry.memorySection("acme");
+  assert.equal(mem.scope, "private");
+  assert.equal(mem.retention, "keep");
+
+  withTenant({ ...baseDoc(), memory: { scope: "private", namespace: "acme", ttl: "1d" } });
+  assert.throws(() => registry.memorySection("acme"), /unknown fields/);
+  withTenant({ ...baseDoc(), memory: { namespace: "acme" } });
+  assert.throws(() => registry.memorySection("acme"), /memory\.scope/);
+});
+
+test("the dashboard view keeps fallback names AND their flags", () => {
+  withTenant(baseDoc({ fallback: ["backup-model", { model: "third-model", enabled: false }] }));
+  const view = registry.publicRegistry("acme");
+  assert.deepEqual(view.providers.llm.fallback, ["backup-model", "third-model"]);
+  assert.equal(view.providers.llm.fallback_detail[1].enabled, false);
+  assert.equal(JSON.stringify(view).includes("FAKE_KEY_VALUE"), false);
+});
+

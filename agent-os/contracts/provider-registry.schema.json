@@ -60,13 +60,48 @@
         "additionalProperties": {
           "$ref": "#/$defs/slot"
         }
-      }
+      },
+      "description": "Per-aspect overrides: {'aspect': {role: slot}} applied only from the tenant layer, above the tenant defaults."
     },
     "subscriptions": {
       "type": "array",
       "items": {
         "$ref": "#/$defs/subscription"
       }
+    },
+    "memory": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Where an agent bound to this company may keep memory. Resolved per layer (tenant wins) and reported by the reader; it is a boundary, not a hint: a runtime that does not know a field here MUST refuse the document rather than ignore it.",
+      "properties": {
+        "scope": {
+          "type": "string",
+          "enum": [
+            "private",
+            "public"
+          ],
+          "description": "private: memory is the company's alone and never enters a public bundle. public: memory may be summarised into customer-facing grounding. Default private; nothing is public unless the owner made it so."
+        },
+        "namespace": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Memory partition key, e.g. company slug. Must be unique per scope so two companies cannot share a namespace by accident."
+        },
+        "retention": {
+          "type": "string",
+          "pattern": "^(keep|session|ttl:[1-9][0-9]*[smhd])$",
+          "description": "keep (default) keeps everything, session drops on restart, ttl:N[s|m|h|d] drops after N units."
+        },
+        "adapter": {
+          "type": "string",
+          "description": "Memory provider adapter, e.g. sqlite, postgres, nostr. Absent: the runtime's own default."
+        }
+      },
+      "required": [
+        "scope",
+        "namespace"
+      ]
     }
   },
   "$defs": {
@@ -134,11 +169,47 @@
           }
         },
         "credential_ref": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "pattern": "^(env:[A-Z_][A-Z0-9_]*|secret://[A-Za-z0-9_./:-]+|derived:[a-z0-9-]+)$"
+          "description": "Reference only, never a value.",
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^(env:[A-Z_][A-Z0-9_]*|secret://[A-Za-z0-9_./:-]+|derived:[a-z0-9-]+)$"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind"
+              ],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "env",
+                    "file",
+                    "derived"
+                  ]
+                },
+                "name": {
+                  "type": "string",
+                  "pattern": "^[A-Z_][A-Z0-9_]*$",
+                  "description": "For kind=env."
+                },
+                "path": {
+                  "type": "string",
+                  "description": "For kind=file: absolute path to a file the runtime may read."
+                },
+                "id": {
+                  "type": "string",
+                  "description": "For kind=derived: a named derived credential."
+                }
+              },
+              "description": "Object form required by helix-agent: {kind: env|file, name|path}. Readers normalise it to the string form before use; writers SHOULD emit the string form."
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "relays": {
           "type": "string"
@@ -157,6 +228,70 @@
             "pattern": "^[a-z][a-z0-9_]*\\.[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)?$"
           },
           "description": "Port-scoped capability names this slot serves (card-protocol grammar: <port>.<verb>[.<noun>]). Absent means 'the slot does not restrict itself'; an empty list means 'it serves nothing', which is a way to disable a capability without disabling the provider."
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Cross-repo alias of `adapter`. helix-agent calls the transport family `kind`; OMO calls it `adapter`. A reader MUST accept either and MUST refuse a slot that names both with different values. Writers SHOULD emit `adapter`."
+        },
+        "max_output_tokens": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Upper bound a caller may ask for on this role. Absent: the caller's own default applies and this registry does not cap it."
+        },
+        "timeout_sec": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "Per-attempt timeout for a provider call on this role. Absent: the caller's default (OMO uses 3s for health probes, 30s for generation)."
+        },
+        "health": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "How to test this provider honestly. Absent: the default probe is GET {base_url}/models with the credential as a bearer token, which is right for OpenAI-compatible APIs and wrong for anything else, which is why it is overridable.",
+          "properties": {
+            "path": {
+              "type": "string",
+              "description": "Path appended to base_url. Must start with /."
+            },
+            "method": {
+              "type": "string",
+              "enum": [
+                "GET",
+                "HEAD"
+              ],
+              "description": "Default GET."
+            },
+            "expect_status": {
+              "description": "Status (or list of statuses) that mean healthy. Absent: any 2xx.",
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 100,
+                  "maximum": 599
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 100,
+                    "maximum": 599
+                  },
+                  "minItems": 1
+                }
+              ]
+            },
+            "auth": {
+              "type": "string",
+              "enum": [
+                "bearer",
+                "none"
+              ],
+              "description": "How the credential is sent. Default bearer. `none` is for a public models endpoint that rejects an Authorization header."
+            }
+          },
+          "required": [
+            "path"
+          ]
         }
       }
     },
@@ -178,16 +313,93 @@
           "type": "number"
         },
         "credential_ref": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "pattern": "^(env:[A-Z_][A-Z0-9_]*|secret://[A-Za-z0-9_./:-]+|derived:[a-z0-9-]+)$"
+          "description": "Reference only, never a value.",
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^(env:[A-Z_][A-Z0-9_]*|secret://[A-Za-z0-9_./:-]+|derived:[a-z0-9-]+)$"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind"
+              ],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "env",
+                    "file",
+                    "derived"
+                  ]
+                },
+                "name": {
+                  "type": "string",
+                  "pattern": "^[A-Z_][A-Z0-9_]*$",
+                  "description": "For kind=env."
+                },
+                "path": {
+                  "type": "string",
+                  "description": "For kind=file: absolute path to a file the runtime may read."
+                },
+                "id": {
+                  "type": "string",
+                  "description": "For kind=derived: a named derived credential."
+                }
+              },
+              "description": "Object form required by helix-agent: {kind: env|file, name|path}. Readers normalise it to the string form before use; writers SHOULD emit the string form."
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "enabled": {
           "type": "boolean"
         }
       }
+    },
+    "providerRef": {
+      "description": "Canonical credential reference.",
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^(env:[A-Z_][A-Z0-9_]*|secret://[A-Za-z0-9_./:-]+|derived:[a-z0-9-]+)$"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "env",
+                "file",
+                "derived"
+              ]
+            },
+            "name": {
+              "type": "string",
+              "pattern": "^[A-Z_][A-Z0-9_]*$",
+              "description": "For kind=env."
+            },
+            "path": {
+              "type": "string",
+              "description": "For kind=file: absolute path to a file the runtime may read."
+            },
+            "id": {
+              "type": "string",
+              "description": "For kind=derived: a named derived credential."
+            }
+          },
+          "description": "Object form required by helix-agent: {kind: env|file, name|path}. Readers normalise it to the string form before use; writers SHOULD emit the string form."
+        }
+      ]
     }
-  }
+  },
+  "description": "Per-tenant provider registry (helix.provider-registry/1). Canonical cross-repo contract: agent-os/contracts/provider-registry.md. Layered: shipped defaults < account file < tenant file < tenant aspect. Credential values never appear here, only credential_ref. FAIL-CLOSED: a reader that does not know a field MUST refuse the document (this schema sets additionalProperties:false at every level), never ignore it, because an ignored `enabled: false` or `scope: private` is a leak or a bill, not a degraded feature."
 }

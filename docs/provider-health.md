@@ -110,11 +110,31 @@ python3 infra/provider_registry.py --role llm --select --capability llm.chat
   no capability list serves anything, empty list serves nothing, tenants do not
   share a selection, and the CLI prints a refusal with its code and exit 2.
 
+## The probe is overridable, and the retry loop is shared
+
+A slot may declare its own health block, because a guessed `/models` is a probe of
+our assumption rather than of the provider:
+
+```json
+"health": { "path": "/v1/healthz", "method": "GET", "expect_status": [200], "auth": "bearer" }
+```
+
+`auth: "none"` is for a public endpoint that rejects an Authorization header.
+`expect_status` may be a status or a list, and a status outside 2xx that is listed
+there counts as reachable, with the raw status kept in `detail`.
+
+The attempt loop itself lives in `infra/provider_client.py::run`, and `probe`
+calls it. That is deliberate: a probe and a generation call that disagree about
+whether a 429 is worth retrying are two policies wearing one taxonomy. Both the
+probe and the API's gateway (`providerCall.ts`) now use the same rule, so a
+dashboard reporting "rate limited, retried, fine" matches what a customer's
+request actually did.
+
 ## Known limits
 
-- The default transport is generic (`GET {base_url}/models`, bearer token). A
-  provider with a different health path needs a per-adapter override, which is a
-  small table away but not guessed here.
-- `select()` decides; it does not call. Wiring retry-on-failure into each call
-  site is per-role work, and the API's own gateway (`aiGateway.ts`) has its own
-  retry loop today.
+- A provider whose health check needs a POST, a body or a signature is out of
+  scope for this block (`GET`/`HEAD` only). Such a provider should get a small
+  adapter rather than a bigger config grammar.
+- `select()` decides; `provider_client.run` calls. A vendor whose request body
+  this repository does not build yet still needs a per-role function; the API
+  gateway owns the three shapes it uses.
