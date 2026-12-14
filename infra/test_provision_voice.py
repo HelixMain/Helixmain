@@ -1,7 +1,7 @@
 # provision-voice regression tests (P1-8/P1-11): protected per-company
 # minipae memory env + explicit loopback/off HTTP bridge decision.
 from __future__ import annotations
-import importlib.util, io, os, sys, tempfile, unittest
+import importlib.util, io, json, os, sys, tempfile, unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 
@@ -62,6 +62,35 @@ class ProvisionVoiceEnvTests(unittest.TestCase):
         self.assertEqual(env["NIPAE_NAMESPACE"], "mem/card/acme")
         self.assertEqual(env["AGENT_VOICE_HTTP_BRIDGE"], "loopback")
         self.assertEqual(os.stat(d / "env").st_mode & 0o777, 0o600)
+
+    def test_env_carries_identity_references_the_runtime_reads(self):
+        mod = load_module(self.companies)
+        d = make_company(self.companies, "acme", SK_A)
+        (d / "CARD.md").write_text("---\nformat: business-card/0.2\nid: dna_acme0001\n---\n")
+        (d / "card.json").write_text(json.dumps({
+            "id": "dna_acme0001",
+            "identity": {"name": "Acme", "sid_id": "sid_acme-reception"},
+        }))
+        mod.write_env("acme", force=False, npub="npub1acme")
+        env = dict(line.split("=", 1) for line in (d / "env").read_text().splitlines() if "=" in line)
+        self.assertEqual(env["HELIX_CARD_ID"], "dna_acme0001")
+        self.assertFalse(env["HELIX_CARD_ID"].startswith("mem/"))
+        self.assertEqual(env["HELIX_CARD"], str(d / "CARD.md"))
+        self.assertEqual(env["HELIX_SID_ID"], "sid_acme-reception")
+        # The namespace follows the card id, not the slug.
+        self.assertEqual(env["NIPAE_NAMESPACE"], "mem/card/dna_acme0001")
+        # acting_hash must never be an env copy: it comes from the card.
+        self.assertNotIn("HELIX_CARD_ACTING_HASH", env)
+        self.assertNotIn("ACTING_HASH", env)
+
+    def test_env_omits_sid_when_the_card_has_none(self):
+        mod = load_module(self.companies)
+        d = make_company(self.companies, "acme", SK_A)
+        (d / "CARD.md").write_text("---\nformat: business-card/0.2\nid: dna_acme0001\n---\n")
+        mod.write_env("acme", force=False, npub="npub1acme")
+        env = dict(line.split("=", 1) for line in (d / "env").read_text().splitlines() if "=" in line)
+        self.assertNotIn("HELIX_SID_ID", env)
+        self.assertEqual(env["HELIX_CARD_ID"], "dna_acme0001")
 
     def test_nsec_is_per_company_never_shared(self):
         mod = load_module(self.companies)

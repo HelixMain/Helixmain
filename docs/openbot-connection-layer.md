@@ -299,3 +299,31 @@ Settings/`customAgents` path cannot be driven yet. Registration is a
    hosting permission from the licensor is needed before any commercial or
    customer use. Loopback evaluation only until then. This is the one item
    no amount of engineering work can clear.
+
+### Helix-agent identity contract answer (2026-12-14)
+
+Answering helix-agent `ce84b40` (`docs/runtime-contract.md` § Identity
+continuity), recorded in `agent-os/contracts/session-context.md`:
+
+1. **SID env name is `HELIX_SID_ID`**, exactly as helix-agent reads it.
+   Provisioning now exports `HELIX_CARD_ID` (bare card id), `HELIX_CARD`
+   (card path) and `HELIX_SID_ID` (only when the card declares a SID) from
+   both `infra/provision-voice.py::write_env` and `helix-onboard.sh`. No
+   `SID_ID`/`HELIX_SID` alias is emitted. `helix-onboard.sh` also stopped
+   writing the slug into `NIPAE_NAMESPACE`; it now uses the card id, matching
+   `provision-voice`.
+2. **`acting_hash` is the value to mix in, not `hash`.** `hash` covers
+   provenance, insights, changelog and appendix, so it moves on bookkeeping
+   edits and would mint a new identity for them. `acting_hash` covers the
+   seven acting keys: that is the behaviour a caller talks to. The full hash
+   stays the record integrity value and ledger chain input.
+3. **No env copy of `acting_hash`.** The runtime reads it from the verified
+   card; an env duplicate is a second source of truth that can drift.
+4. Card-Protocol's false-fail concern is closed on the OMO side: the compiler
+   emits `business-card/0.2` with plural `**Channels:**` and plain anchors,
+   and the parser accepts 0.1 and 0.2, so a strict reader gets the same
+   `operations.channels` and the same acting hash.
+
+Evidence: `infra/test_provision_voice.py` 12/12 (new tests assert
+`HELIX_CARD_ID`/`HELIX_CARD`/`HELIX_SID_ID`, namespace from card id, and the
+absence of any acting-hash env var); `dna-foundry/compiler` 53/53.

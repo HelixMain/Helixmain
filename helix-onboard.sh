@@ -578,7 +578,18 @@ cmd_create() {
 
   # 6. Write env file. Address and model come from the registry slot
   # that owns the key, then the fragment (which holds the key) is removed.
+  # Identity references the runtime reads: HELIX_CARD_ID is the bare card id
+  # (not the slug, not a mem/ prefix), HELIX_CARD is the card path, and
+  # HELIX_SID_ID only when the card declares one. acting_hash is read from
+  # the verified card, never from env.
   read_llm_fragment "$id"
+  local card_id
+  card_id="$(ssh "$VPS" "grep -m1 '^id:' '${card_dir}/CARD.md' 2>/dev/null | sed 's/^id:[[:space:]]*//'" | tr -d '\r')"
+  [[ -n "$card_id" ]] || card_id="${id}"
+  local sid_id sid_line
+  sid_id="$(ssh "$VPS" "grep -m1 '^sid_id:' '${card_dir}/CARD.md' 2>/dev/null | sed 's/^sid_id:[[:space:]]*//'" | tr -d '\r')"
+  sid_line=""
+  [[ -n "$sid_id" ]] && sid_line="HELIX_SID_ID=${sid_id}"
   ssh "$VPS" "cat > '${card_dir}/env'" << ENVEOF
 LLM_API_KEY=${LLM_KEY}
 LLM_BASE_URL=${LLM_BASE_URL}
@@ -586,11 +597,14 @@ LLM_MODEL=${LLM_MODEL}
 AGENT_VOICE_RELAYS=${RELAY}
 AGENT_VOICE_STATE=/var/lib/helix/${id}
 AGENT_VOICE_CARD=${card_dir}/CARD.md
+HELIX_CARD_ID=${card_id}
+HELIX_CARD=${card_dir}/CARD.md
+${sid_line}
 AGENT_VOICE_SECKEY=${SK_HEX}
 DEEPSEEK_API_KEY=${LLM_KEY}
 NIPAE_NSEC=${NSEC}
 NIPAE_OWNER=${NPUB}
-NIPAE_NAMESPACE=mem/card/${id}
+NIPAE_NAMESPACE=mem/card/${card_id}
 NIPAE_RELAYS=${NIPAE_RELAYS}
 AGENT_VOICE_HTTP_BRIDGE=${VOICE_BRIDGE}
 ENVEOF

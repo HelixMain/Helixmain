@@ -212,6 +212,30 @@ def card_id_for(slug: str) -> str:
 
 # ── writers ──────────────────────────────────────────────────────────────────
 
+def card_sid_id(slug: str) -> str:
+    """SID id declared by the card, or "" when the card has none.
+
+    Never invented: SID issuance is the SID service's job, so a card without
+    one leaves the var out entirely instead of writing a placeholder.
+    """
+    d = company_dir(slug)
+    cj = os.path.join(d, "card.json")
+    candidates = []
+    if os.path.isfile(cj):
+        try:
+            card = json.load(open(cj)) or {}
+            for holder in (card.get("identity") or {}, card):
+                for key in ("sid_id", "sid"):
+                    if isinstance(holder.get(key), str):
+                        candidates.append(holder[key].strip())
+        except Exception:
+            pass
+    for value in candidates:
+        if value:
+            return value
+    return ""
+
+
 def write_identity(slug: str, sk: str, pk: str, npub: str) -> str:
     p = os.path.join(company_dir(slug), "identity")
     if os.path.isfile(p):
@@ -237,8 +261,17 @@ def write_env(slug: str, force: bool, npub: str = "") -> str:
     # agent's memory silently disables, which is exactly the gap closed.
     # LLM_BASE_URL / LLM_MODEL come from the provider registry (same JSON
     # the dashboard reads), not from a vendor literal in this script.
+    # Identity references the runtime actually reads (helix-agent):
+    # HELIX_CARD_ID is the bare card id (never a mem/ prefix), HELIX_CARD is
+    # the card path, HELIX_SID_ID is the SID id verbatim when the card
+    # declares one. acting_hash is deliberately NOT an env var: the runtime
+    # must read it from the verified card, a copy here could drift.
+    sid_id = card_sid_id(slug)
     body = (
-        f"LLM_API_KEY={key}\n"
+        f"HELIX_CARD_ID={card_id_for(slug)}\n"
+        f"HELIX_CARD={d}/CARD.md\n"
+        + (f"HELIX_SID_ID={sid_id}\n" if sid_id else "")
+        + f"LLM_API_KEY={key}\n"
         f"LLM_BASE_URL={base_url}\n"
         f"LLM_MODEL={model}\n"
         f"AGENT_VOICE_RELAYS={RELAY}\n"
