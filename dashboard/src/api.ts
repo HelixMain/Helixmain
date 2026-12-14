@@ -190,11 +190,11 @@ async function request<T>(method: string, path: string, body?: unknown, base = B
   return res.json() as Promise<T>
 }
 
-function get<T>(path: string, base = BASE) {
+export function get<T>(path: string, base = BASE) {
   return request<T>('GET', path, undefined, base)
 }
 
-function post<T>(path: string, body: unknown, base = BASE) {
+export function post<T>(path: string, body: unknown, base = BASE) {
   return request<T>('POST', path, body, base)
 }
 

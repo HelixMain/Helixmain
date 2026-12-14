@@ -32,6 +32,11 @@ export interface KeyRecord {
    *  down — collapsing them into one opaque "authenticated" flag is exactly how
    *  a leaked key becomes a platform takeover. */
   via?: "key" | "session";
+  /** Scoped-token identity (services/scopedTokens.ts). Absent on legacy keys
+   *  and sessions, which are pre-scoped credentials of their tenant/level. */
+  tokenId?: string;
+  scopes?: string[];
+  scoped?: boolean;
 }
 
 /** Human-recognisable prefix so a leaked key is identifiable in logs/greps. */

@@ -33,6 +33,7 @@ export function SettingsLayout() {
     { to: '/settings/portfolio', label: 'Portfolio', icon: 'folder' },
     { to: '/settings/billing',   label: 'Billing',   icon: 'card' },
     { to: '/settings/approvals', label: 'Approvals', icon: 'approvals', badge: pending ?? undefined },
+    { to: '/settings/security',  label: 'Security',  icon: 'approvals' },
   ]
 
   return (

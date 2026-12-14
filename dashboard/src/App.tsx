@@ -13,6 +13,7 @@ import { SchedulePage }      from './pages/SchedulePage'
 import { VoiceStudioPage }   from './pages/VoiceStudioPage'
 import { PortfolioPage }     from './pages/PortfolioPage'
 import { BillingPage }       from './pages/BillingPage'
+import { SecurityPage }      from './pages/SecurityPage'
 import { SettingsPage }      from './pages/SettingsPage'
 import { SettingsLayout }    from './pages/SettingsLayout'
 
@@ -54,6 +55,7 @@ export default function App() {
           <Route path="portfolio" element={<PortfolioPage />} />
           <Route path="billing"   element={<BillingPage />} />
           <Route path="approvals" element={<ApprovalsPage />} />
+          <Route path="security" element={<SecurityPage />} />
         </Route>
 
         {/* Leads — the ACCOUNT OWNER's client acquisition. Deliberately NOT a

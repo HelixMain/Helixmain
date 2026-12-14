@@ -186,6 +186,8 @@ import {
 import { createHmac, randomUUID, randomBytes, timingSafeEqual } from "crypto";
 import { type FastifyRequest, type FastifyReply } from "fastify";
 import { lookupKey, ensureKeys, resetKeyCache, type KeyRecord } from "./services/apiKeys";
+import { lookupScoped, mintToken, listTokens, findToken, findTokenTenant, revokeToken, rotateToken, viewOf, ScopedTokenError } from "./services/scopedTokens";
+import { appendAudit, readAudit, noteRefusal, actorFingerprint, AuditTamperedError } from "./services/auditLog";
 import {
   SESSION_COOKIE,
   CHALLENGE_COOKIE,
@@ -553,11 +555,45 @@ function mayActOnCompany(auth: KeyRecord | undefined, company: string): boolean 
   return portfolio(auth).includes(company);
 }
 
+
+/** Scope a scoped token needs for this route. Legacy keys and sessions are
+ *  pre-scoped (tenant + level) and bypass this; a scoped token is refused
+ *  403 when its scope does not cover the route group. */
+function requiredScope(req: FastifyRequest): string {
+  const pathOnly = (req.url || "").split("?")[0];
+  if (pathOnly.startsWith("/security/audit")) return "audit:read";
+  if (pathOnly.startsWith("/security/tokens")) return req.method === "GET" ? "tokens:read" : "tokens:admin";
+  if (/^\/cards\/[^/]+$/.test(pathOnly) && req.method === "PATCH") return "cards:write";
+  if (/^\/cards\/[^/]+\/(propose|proposals|compile)/.test(pathOnly)) return "cards:write";
+  if (pathOnly === "/compile" || pathOnly === "/cards/:id/compile") return "cards:write";
+  if (pathOnly.startsWith("/settings") && req.method !== "GET") return "settings:write";
+  if (pathOnly.startsWith("/call-codes")) return "call:codes";
+  if (req.method === "GET" || req.method === "HEAD") return "read";
+  return "write";
+}
+
+function routeLabel(req: FastifyRequest): string {
+  return `${req.method} ${(req.url || "").split("?")[0]}`;
+}
+
 async function requireAuth(req: FastifyRequest, reply: FastifyReply): Promise<void> {
   // Machine callers present a per-company key; the browser presents a session
   // cookie minted by a passkey login. Either way the SERVER decides the tenant —
   // a caller-supplied companyId is never trusted on its own.
-  let rec: KeyRecord | null = lookupKey(req.headers["x-api-key"]);
+  const presented = req.headers["x-api-key"];
+  const scopedHit = lookupScoped(presented);
+  let rec: KeyRecord | null = null;
+  if (scopedHit.record && scopedHit.reason === "ok") {
+    rec = {
+      companyId: scopedHit.record.tenant,
+      level: scopedHit.record.level,
+      via: "key",
+      tokenId: scopedHit.record.id,
+      scopes: [...scopedHit.record.scopes],
+      scoped: true,
+    };
+  }
+  if (!rec) rec = lookupKey(presented);
   if (rec) rec.via = "key";
   if (!rec) {
     const sess = readSession(parseCookies(req.headers.cookie)[SESSION_COOKIE]);
@@ -570,7 +606,18 @@ async function requireAuth(req: FastifyRequest, reply: FastifyReply): Promise<vo
     }
   }
   if (!rec) {
-    await reply.code(401).send({ ok: false, error: "missing or invalid credentials" });
+    const fp = actorFingerprint(typeof presented === "string" ? presented : undefined);
+    let code = "auth_invalid";
+    if (presented === undefined || presented === "") code = "auth_missing";
+    else if (typeof presented !== "string" || presented.length > 512 || presented.trim() !== presented || /[\s\x00-\x1f]/.test(presented)) code = "auth_malformed";
+    else if (scopedHit.record && scopedHit.reason === "expired") code = "auth_expired";
+    else if (scopedHit.record && scopedHit.reason === "revoked") code = "auth_revoked";
+    const entry = appendAudit({
+      actor: { fingerprint: fp }, action: "auth", decision: "refused", reason: code,
+      route: routeLabel(req),
+    });
+    noteRefusal(fp, routeLabel(req));
+    await reply.code(401).send({ ok: false, error: "missing or invalid credentials", code, field: "x-api-key", receiptId: entry.id });
     return;
   }
   (req as AuthCarrier).auth = rec;
@@ -595,10 +642,33 @@ async function requireAuth(req: FastifyRequest, reply: FastifyReply): Promise<vo
     // a card placed by onboarding tooling before keys). Either way it is a tenant,
     // and naming it from another tenant's credential is refused.
     if (!allowed.has(named) && (isProvisionedCompany(named) || isOnboardedCompany(named))) {
-      await reply.code(403).send({ ok: false, error: "key does not belong to that company" });
+      const entry = appendAudit({
+        actor: { tenant: rec.companyId, level: rec.level, via: rec.via ?? null, tokenId: rec.tokenId ?? null },
+        action: "auth", decision: "refused", reason: "tenant_mismatch", route: routeLabel(req),
+      });
+      await reply.code(403).send({ ok: false, error: "key does not belong to that company", code: "tenant_mismatch", receiptId: entry.id });
       return;
     }
   }
+  if (rec.scoped) {
+    const need = requiredScope(req);
+    if (!rec.scopes?.includes(need) && !rec.scopes?.includes("write") || (!rec.scopes?.includes(need) && need !== "write" && !rec.scopes?.includes("*"))) {
+      // A bare "write" scope covers write routes only; reads still need "read".
+      const covered = rec.scopes?.includes(need) || (need === "write" && rec.scopes?.includes("write"));
+      if (!covered) {
+        const entry = appendAudit({
+          actor: { tenant: rec.companyId, level: rec.level, via: "key", tokenId: rec.tokenId ?? null },
+          action: "auth", decision: "refused", reason: "auth_scope_denied", scope: need, route: routeLabel(req),
+        });
+        await reply.code(403).send({ ok: false, error: `credential scope does not cover ${routeLabel(req)}`, code: "auth_scope_denied", field: "x-api-key", scope: need, receiptId: entry.id });
+        return;
+      }
+    }
+  }
+  appendAudit({
+    actor: { tenant: rec.companyId, level: rec.level, via: rec.via ?? null, tokenId: rec.tokenId ?? null },
+    action: "auth", decision: "granted", reason: "ok", scope: rec.scoped ? requiredScope(req) : null, route: routeLabel(req),
+  });
 }
 
 /** Owner level — card mutation needs the owner credential, not just a company key. */
@@ -607,8 +677,10 @@ async function requireOwner(req: FastifyRequest, reply: FastifyReply): Promise<v
   const auth = (req as AuthCarrier).auth;
   // An owner-level SESSION (a passkey login) is itself the owner credential —
   // that is the point of the session. The key path still needs the owner key.
-  const viaKey = !!rec && rec.level === "owner" && rec.companyId === auth?.companyId;
-  const viaSession = auth?.level === "owner";
+  const scopedOwnerKey = lookupScoped(req.headers["x-owner-key"]);
+  const viaKey = (!!rec && rec.level === "owner" && rec.companyId === auth?.companyId)
+    || (scopedOwnerKey.record?.level === "owner" && scopedOwnerKey.reason === "ok" && scopedOwnerKey.record.tenant === auth?.companyId && (scopedOwnerKey.record.scopes.includes("cards:write") || scopedOwnerKey.record.scopes.includes("write")));
+  const viaSession = auth?.level === "owner" && (!auth.scoped || (auth.scopes?.includes("cards:write") || auth.scopes?.includes("write")));
   if (!viaKey && !viaSession) {
     await reply.code(403).send({ ok: false, error: "owner credential required" });
   }
@@ -652,6 +724,142 @@ async function requireAdmin(req: FastifyRequest, reply: FastifyReply): Promise<v
   // reads should never happen silently.
   req.log.warn({ company: auth.companyId, url: req.url, method: req.method }, "ADMIN action");
 }
+
+
+// ---------------------------------------------------------------------------
+// Security administration — scoped tokens + audit log (MASTER §13/§11).
+// Token VALUES are returned once, at mint / first rotation, and never listed.
+// ---------------------------------------------------------------------------
+function securityActor(req: FastifyRequest) {
+  const auth = (req as AuthCarrier).auth;
+  return { tenant: auth?.companyId ?? null, level: auth?.level ?? null, via: auth?.via ?? null, tokenId: auth?.tokenId ?? null, fingerprint: null };
+}
+function canAdminTokens(auth: KeyRecord | undefined): boolean {
+  if (!auth) return false;
+  if (auth.scoped) return Boolean(auth.scopes?.includes("tokens:admin"));
+  return auth.level === "owner" || auth.level === "operator";
+}
+function securityTenant(req: FastifyRequest, reply: FastifyReply, bodyTenant?: unknown): string | null {
+  const auth = (req as AuthCarrier).auth;
+  if (auth?.level === "operator") {
+    const t = (typeof bodyTenant === "string" && bodyTenant) || ((req.query as any)?.tenant as string);
+    if (!t || !isProvisionedCompany(t)) { reply.code(400).send({ ok: false, error: "tenant query/body (a provisioned company) is required for an operator credential", code: "tenant_required" }); return null; }
+    return t;
+  }
+  return auth?.companyId ?? null;
+}
+
+app.get("/security/tokens", { preHandler: requireAuth }, async (req, reply) => {
+  const auth = (req as AuthCarrier).auth;
+  if (!canAdminTokens(auth) && auth?.level !== "owner" && auth?.level !== "operator" && !auth?.scopes?.includes("tokens:read")) {
+    const e = appendAudit({ actor: securityActor(req), action: "tokens.list", decision: "refused", reason: "tokens_admin_required", route: routeLabel(req) });
+    return reply.code(403).send({ ok: false, error: "token administration requires an owner credential", code: "tokens_admin_required", receiptId: e.id });
+  }
+  const tenant = securityTenant(req, reply);
+  if (!tenant) return;
+  return { ok: true, tenant, tokens: listTokens(tenant).map(viewOf) };
+});
+
+app.post("/security/tokens", { preHandler: requireAuth }, async (req, reply) => {
+  const auth = (req as AuthCarrier).auth;
+  const body = (req.body ?? {}) as { label?: unknown; scopes?: unknown; level?: unknown; ttlSeconds?: unknown; tenant?: unknown };
+  if (!canAdminTokens(auth)) {
+    const e = appendAudit({ actor: securityActor(req), action: "tokens.mint", decision: "refused", reason: "tokens_admin_required", route: routeLabel(req) });
+    return reply.code(403).send({ ok: false, error: "minting tokens requires an owner credential with tokens:admin scope", code: "tokens_admin_required", receiptId: e.id });
+  }
+  const tenant = securityTenant(req, reply, body.tenant);
+  if (!tenant) return;
+  if (body.level === "owner" && auth?.level !== "owner") {
+    const e = appendAudit({ actor: securityActor(req), action: "tokens.mint", decision: "refused", reason: "owner_level_escalation", route: routeLabel(req) });
+    return reply.code(403).send({ ok: false, error: "only an owner credential can mint an owner-level token", code: "owner_level_escalation", receiptId: e.id });
+  }
+  try {
+    const { value, record } = mintToken(tenant, body as { label?: unknown; scopes: unknown; level?: unknown; ttlSeconds?: unknown });
+    const e = appendAudit({ actor: securityActor(req), action: "tokens.mint", decision: "granted", reason: "ok", scope: "tokens:admin", route: routeLabel(req) });
+    return reply.code(201).send({ ok: true, token: value, record: viewOf(record), receiptId: e.id });
+  } catch (err) {
+    const msg = err instanceof ScopedTokenError ? err.message : "invalid token request";
+    return reply.code(400).send({ ok: false, error: msg, code: "token_mint_invalid" });
+  }
+});
+
+app.post("/security/tokens/:id/rotate", { preHandler: requireAuth }, async (req, reply) => {
+  const auth = (req as AuthCarrier).auth;
+  const id = (req.params as { id: string }).id;
+  const body = (req.body ?? {}) as { graceSeconds?: unknown; idempotencyKey?: unknown; tenant?: unknown };
+  if (!canAdminTokens(auth)) {
+    const e = appendAudit({ actor: securityActor(req), action: "tokens.rotate", decision: "refused", reason: "tokens_admin_required", route: routeLabel(req) });
+    return reply.code(403).send({ ok: false, error: "rotating tokens requires an owner credential with tokens:admin scope", code: "tokens_admin_required", receiptId: e.id });
+  }
+  const tenant = securityTenant(req, reply, body.tenant);
+  if (!tenant) return;
+  if (!findToken(tenant, id)) {
+    const owner = findTokenTenant(id);
+    if (owner && owner !== tenant) {
+      console.warn(`[security-alert] code=TOKEN_ROTATE_FOREIGN actor=${auth?.companyId ?? "operator"} token=${id}`);
+      const e = appendAudit({ actor: securityActor(req), action: "tokens.rotate", decision: "refused", reason: "TOKEN_ROTATE_FOREIGN", route: routeLabel(req) });
+      return reply.code(403).send({ ok: false, error: "that token belongs to another company", code: "TOKEN_ROTATE_FOREIGN", receiptId: e.id });
+    }
+    return reply.code(404).send({ ok: false, error: "no such token for this tenant", code: "token_not_found" });
+  }
+  try {
+    const out = rotateToken(tenant, id, body);
+    const e = appendAudit({ actor: securityActor(req), action: "tokens.rotate", decision: "granted", reason: out.replay ? "rotation_replayed" : "ok", scope: "tokens:admin", route: routeLabel(req) });
+    return {
+      ok: true, replay: out.replay,
+      ...(out.value ? { token: out.value } : {}),
+      record: viewOf(out.fresh), previous: viewOf(out.old), receiptId: e.id,
+    };
+  } catch (err) {
+    const msg = err instanceof ScopedTokenError ? err.message : "invalid rotation request";
+    return reply.code(400).send({ ok: false, error: msg, code: "token_rotate_invalid" });
+  }
+});
+
+app.post("/security/tokens/:id/revoke", { preHandler: requireAuth }, async (req, reply) => {
+  const auth = (req as AuthCarrier).auth;
+  if (!canAdminTokens(auth)) {
+    const e = appendAudit({ actor: securityActor(req), action: "tokens.revoke", decision: "refused", reason: "tokens_admin_required", route: routeLabel(req) });
+    return reply.code(403).send({ ok: false, error: "revoking tokens requires an owner credential with tokens:admin scope", code: "tokens_admin_required", receiptId: e.id });
+  }
+  const body = (req.body ?? {}) as { tenant?: unknown };
+  const tenant = securityTenant(req, reply, body.tenant);
+  if (!tenant) return;
+  const id = (req.params as { id: string }).id;
+  const rec = revokeToken(tenant, id);
+  if (!rec) return reply.code(404).send({ ok: false, error: "no such token for this tenant", code: "token_not_found" });
+  const e = appendAudit({ actor: securityActor(req), action: "tokens.revoke", decision: "granted", reason: "ok", scope: "tokens:admin", route: routeLabel(req) });
+  return { ok: true, record: viewOf(rec), receiptId: e.id };
+});
+
+app.get("/security/audit", { preHandler: requireAuth }, async (req, reply) => {
+  const auth = (req as AuthCarrier).auth;
+  const allowed = auth?.level === "operator" || auth?.level === "owner" || auth?.scopes?.includes("audit:read");
+  if (!allowed) {
+    const e = appendAudit({ actor: securityActor(req), action: "audit.read", decision: "refused", reason: "audit_read_denied", route: routeLabel(req) });
+    return reply.code(403).send({ ok: false, error: "reading the audit log requires an owner credential or the audit:read scope", code: "audit_read_denied", receiptId: e.id });
+  }
+  let entries;
+  try { entries = readAudit(); }
+  catch (err) {
+    if (err instanceof AuditTamperedError) {
+      return reply.code(500).send({ ok: false, error: "audit log integrity check failed", code: "audit_tampered" });
+    }
+    throw err;
+  }
+  const q = req.query as { tenant?: string; limit?: string };
+  let visible = entries;
+  if (auth?.level !== "operator") {
+    const mine = new Set([auth!.companyId, ...portfolio(auth)]);
+    if (q.tenant && !mine.has(q.tenant)) {
+      return reply.code(403).send({ ok: false, error: "audit log for another company is not readable with this credential", code: "audit_tenant_denied" });
+    }
+    visible = entries.filter((e) => e.actor.tenant === null || mine.has(e.actor.tenant) || e.actor.fingerprint !== null);
+    if (q.tenant) visible = visible.filter((e) => e.actor.tenant === q.tenant || e.actor.tenant === null);
+  }
+  const limit = Math.min(1000, Math.max(1, Number(q.limit) || 100));
+  return { ok: true, chainValid: true, count: visible.length, entries: visible.slice(-limit) };
+});
 
 app.get("/health", async () => ({ ok: true, service: "dna-foundry" }));
 
