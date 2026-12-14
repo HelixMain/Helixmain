@@ -551,8 +551,13 @@ async function requireAuth(req: FastifyRequest, reply: FastifyReply): Promise<vo
   // through. A per-company KEY stays bound to its own company: a bearer string
   // that leaks must not widen into a portfolio, so this is session-only.
   const allowed = new Set<string>([rec.companyId, ...portfolio(rec)]);
+  // The boundary is PROVISIONED (keys on disk), not ONBOARDED (card on disk).
+  // A company that signed up a minute ago has keys but no card yet, and the
+  // card-defined boundary let any valid key read its settings, metering and
+  // analytics until the first extraction ran. Provisioned is a strict superset,
+  // so nothing that was protected before is unprotected now.
   for (const named of namedCompanyIds(req)) {
-    if (!allowed.has(named) && isOnboardedCompany(named)) {
+    if (!allowed.has(named) && isProvisionedCompany(named)) {
       await reply.code(403).send({ ok: false, error: "key does not belong to that company" });
       return;
     }
@@ -5812,7 +5817,10 @@ async function main() {
 
   await loadSettings();
   await loadAllCompanyAi();
-  await app.listen({ port: 3101, host: "127.0.0.1" });
+  // Port is config, not code: the live box uses 3101, tests bind an ephemeral
+  // port so a test run can never fight the dashboard for the real one.
+  const port = Number(process.env.HELIX_PORT || 3101);
+  await app.listen({ port, host: "127.0.0.1" });
 }
 
 main().catch((e) => {

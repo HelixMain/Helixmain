@@ -44,3 +44,6 @@ dna-foundry/compiled/*
 # committed demo fixture in this dir stays tracked (tracked files are unaffected
 # by ignore rules).
 dna-foundry/api/data/cards/dna_*.json
+
+# generated test artifacts
+dna-foundry/api/test/out/
