@@ -61,7 +61,14 @@ must be off for this company (`HELIX_VOICE_BRIDGE=off` also works).
 
 What this writes under `/etc/helix/companies/<slug>/`: `CARD.md` (canonical,
 compiled), `card.json`, `identity` (sk/pk/npub), `env` (chmod 0600, per-company
-minipae vars), and the systemd unit. `card_id` comes from `CARD.md` — the
+minipae vars), and the systemd unit. It also mints the company's Ed25519
+identity key once, at `/etc/helix/identity/<slug>.ed25519.key` (PKCS8 PEM, 0600,
+directory 0750) with a public sidecar `<slug>.ed25519.pub` (raw 64 hex, 0644),
+and references both from `env` as `HELIX_IDENTITY_KEY` and
+`HELIX_IDENTITY_PUBKEY_FILE` — path only, never the material. That is the key
+that signs binding records and invite tokens; it is not `HELIX_BUNDLE_KEY`. A
+second run reuses it, and a key that is not 0600 stops provisioning instead of
+being used. `card_id` comes from `CARD.md` — the
 memory namespace is `mem/card/<card_id>`, never `mem/card/<slug>`.
 
 ## 3. Wire the LLM key by reference (registry, no raw secrets in git)

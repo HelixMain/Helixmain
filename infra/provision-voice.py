@@ -45,6 +45,10 @@ STATE_ROOT = os.environ.get("HELIX_STATE_ROOT", "/var/lib/helix")
 SYSTEMD_DIR = os.environ.get("HELIX_SYSTEMD_DIR", "/etc/systemd/system")
 # Deployment paths differ per host (Contabo uses /opt/helixmain/...).
 # Defaults keep the original host's layout; override per deployment.
+# Per-company Ed25519 identity key: the key that signs binding records and
+# invite tokens. NOT the bundle publishing key (HELIX_BUNDLE_KEY): different
+# holder, different lifetime, different failure. Dir is root-only.
+IDENTITY_KEY_DIR = os.environ.get("HELIX_IDENTITY_KEY_DIR", "/etc/helix/identity")
 VENV_PY = os.environ.get("HELIX_AGENT_VOICE_PY", "/opt/agent-voice-venv/bin/python")
 AGENT_DIR = os.environ.get("HELIX_AGENT_VOICE_DIR", "/opt/agent-voice")
 
@@ -117,6 +121,109 @@ def nsec_of(sk_hex: str) -> str:
     to its own identity file — never one unscoped platform key shared
     across businesses (which would merge every tenant's memory)."""
     return _bech32("nsec", sk_hex)
+
+
+# ── the company identity key (Ed25519, per company) ─────────────────────────
+
+def identity_key_dir() -> str:
+    return os.environ.get("HELIX_IDENTITY_KEY_DIR", IDENTITY_KEY_DIR)
+
+
+def identity_key_path(slug: str) -> str:
+    """The PKCS8 PEM private key. Read by the signers (agent-voice, invite tokens)."""
+    return os.path.join(identity_key_dir(), f"{slug}.ed25519.key")
+
+
+def identity_pub_path(slug: str) -> str:
+    """The raw 64-hex public key. Read by verifiers, which must not hold the key."""
+    return os.path.join(identity_key_dir(), f"{slug}.ed25519.pub")
+
+
+def _openssl(*args: str) -> subprocess.CompletedProcess:
+    r = subprocess.run(["openssl", *args], capture_output=True, text=True, check=False)
+    if r.returncode != 0:
+        die(f"openssl {' '.join(args)} failed: {r.stderr.strip() or 'no output'}")
+    return r
+
+
+def identity_pubkey_hex(key_path: str) -> str:
+    """Raw 32-byte public key as 64 hex, from a PKCS8 PEM Ed25519 key.
+
+    DER is binary, so this call must not be decoded as text: the trailing 32
+    bytes of the SubjectPublicKeyInfo ARE the raw Ed25519 key.
+    """
+    r = subprocess.run(
+        ["openssl", "pkey", "-in", key_path, "-pubout", "-outform", "DER"],
+        capture_output=True,
+        check=False,
+    )
+    if r.returncode != 0:
+        die(f"{key_path}: openssl could not read the key ({r.stderr.decode(errors='replace').strip()})")
+    raw = r.stdout
+    if len(raw) < 32:
+        die(f"{key_path}: not an Ed25519 public key")
+    return raw[-32:].hex()
+
+
+def check_key_mode(path: str) -> None:
+    """Refuse a key any other local account could read.
+
+    A 0644 private key is not a warning: it is the key that will sign bindings
+    and invites, so provisioning stops rather than continuing and reporting success.
+    """
+    st = os.lstat(path)
+    if not os.path.isfile(path) or os.path.islink(path):
+        die(f"{path}: identity key must be a regular file, not a symlink")
+    mode = st.st_mode & 0o777
+    if mode & 0o077:
+        die(
+            f"{path}: identity key is mode {oct(mode)[2:]}, must be 0600 "
+            "(chmod 600 it, or delete it to have provisioning mint a new one)"
+        )
+
+
+def ensure_identity_key(slug: str) -> dict[str, str]:
+    """Mint the company's Ed25519 identity key once; never overwrite, never print.
+
+    Returns references only: paths, the public key hex, and whether it was created.
+    The private bytes never enter this module's output, the env file, or a log.
+    """
+    d = identity_key_dir()
+    os.makedirs(d, mode=0o750, exist_ok=True)
+    try:
+        os.chmod(d, 0o750)
+    except OSError:
+        pass  # not ours to chmod on a shared host; the file mode still holds
+
+    key_path = identity_key_path(slug)
+    pub_path = identity_pub_path(slug)
+
+    if os.path.exists(key_path):
+        check_key_mode(key_path)
+        pub = identity_pubkey_hex(key_path)
+        # The .pub sidecar is public by definition; keep it correct even if it
+        # was lost or hand-edited, because verifiers pin from it.
+        current = ""
+        if os.path.isfile(pub_path):
+            with open(pub_path) as fh:
+                current = fh.read().strip()
+        if current != pub:
+            with open(pub_path, "w") as fh:
+                fh.write(pub + "\n")
+            os.chmod(pub_path, 0o644)
+        return {"key_path": key_path, "pub_path": pub_path, "pubkey": pub, "created": "no"}
+
+    # Generate to a 0600 file from the first byte it exists: openssl would write
+    # 0644 for a moment otherwise, and a world-readable key is the thing we refuse.
+    fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    os.close(fd)
+    _openssl("genpkey", "-algorithm", "ed25519", "-out", key_path)
+    os.chmod(key_path, 0o600)
+    pub = identity_pubkey_hex(key_path)
+    with open(pub_path, "w") as fh:
+        fh.write(pub + "\n")
+    os.chmod(pub_path, 0o644)
+    return {"key_path": key_path, "pub_path": pub_path, "pubkey": pub, "created": "yes"}
 
 
 def voice_bridge() -> str:
@@ -267,6 +374,18 @@ def write_env(slug: str, force: bool, npub: str = "") -> str:
     # declares one. acting_hash is deliberately NOT an env var: the runtime
     # must read it from the verified card, a copy here could drift.
     sid_id = card_sid_id(slug)
+    # The identity key is REFERENCED, never copied: env is handed to the runtime
+    # and read by anything that can read the process env, while the key must stay
+    # in its 0600 file. Absent the file, the line is absent rather than empty, so
+    # a deployment cannot silently claim an identity it does not have.
+    key_path = identity_key_path(slug)
+    pub_path = identity_pub_path(slug)
+    identity_lines = ""
+    if os.path.isfile(key_path):
+        identity_lines = (
+            f"HELIX_IDENTITY_KEY={key_path}\n"
+            f"HELIX_IDENTITY_PUBKEY_FILE={pub_path}\n"
+        )
     body = (
         f"HELIX_CARD_ID={card_id_for(slug)}\n"
         f"HELIX_CARD={d}/CARD.md\n"
@@ -284,6 +403,7 @@ def write_env(slug: str, force: bool, npub: str = "") -> str:
         f"NIPAE_NAMESPACE=mem/card/{card_id_for(slug)}\n"
         f"NIPAE_RELAYS={NIPAE_RELAYS}\n"
         f"AGENT_VOICE_HTTP_BRIDGE={bridge}\n"
+        + identity_lines
     )
     with open(p, "w") as fh:
         fh.write(body)
@@ -358,9 +478,16 @@ def cmd_check(slug: str) -> None:
     npub = existing_npub(slug)
     names = env_names(slug)
     nipae = all(k in names for k in ("NIPAE_NSEC", "NIPAE_OWNER", "NIPAE_NAMESPACE", "NIPAE_RELAYS"))
+    keyp = identity_key_path(slug)
+    idkey = "N"
+    if os.path.isfile(keyp):
+        try:
+            idkey = "Y" if (os.lstat(keyp).st_mode & 0o777) == 0o600 else "BAD-MODE"
+        except OSError:
+            idkey = "?"
     print(f"{slug}: identity={'Y' if ident else 'N'} seckey={'Y' if sec else 'N'} "
           f"unit={'Y' if unit else 'N'} card={'Y' if has_card(slug) else 'N'} npub={npub[:20] or '-'} "
-          f"env={'Y' if names else 'N'} nipae_env={'Y' if nipae else 'N'} "
+          f"env={'Y' if names else 'N'} nipae_env={'Y' if nipae else 'N'} idkey={idkey} "
           f"bridge={names.get('AGENT_VOICE_HTTP_BRIDGE', 'missing')}")
 
 
@@ -379,6 +506,11 @@ def cmd_provision(slug: str, force: bool) -> None:
     print(f"{slug}:")
     print(f"  npub: {npub}")
     print(f"  {write_identity(slug, sk, pk, npub)}")
+    key = ensure_identity_key(slug)
+    print(
+        f"  identity key: {'created' if key['created'] == 'yes' else 'present (reused)'} "
+        f"{key['key_path']} pub={key['pubkey']}"
+    )
     print(f"  {write_env(slug, force, npub)}")
     print(f"  {write_unit(slug, force)}")
     print(f"  {activate(slug)}")

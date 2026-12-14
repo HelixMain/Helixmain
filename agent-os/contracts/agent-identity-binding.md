@@ -84,8 +84,13 @@ Two consequences worth stating, because both are cheap to get wrong:
 assertions about that company. It is NOT `HELIX_BUNDLE_KEY`.**
 
 - Name: `HELIX_IDENTITY_KEY`, default path `/etc/helix/identity/<company>.ed25519.key`,
-  mode 0600, created once, never printed, and referenced (not copied) from the
-  per-company settings file.
+  mode 0600 (directory 0750), PKCS8 PEM, created once, never printed, and
+  referenced (not copied) from the per-company settings file.
+- Minted by provisioning (`infra/provision-voice.py::ensure_identity_key`), which
+  also writes the public sidecar `<company>.ed25519.pub` (raw 64 hex, 0644) so a
+  verifier can pin the signer without ever holding the key. A second run reuses
+  the key; a key that is group- or world-readable, or a symlink, stops
+  provisioning rather than being used.
 - `signer_pubkey.value` in the record is that key's public half. A verifier pins it from
   the company's provisioning record; it is never read out of the record it is
   validating.

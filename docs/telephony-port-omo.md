@@ -10,13 +10,15 @@ PBX restarted. Their commit: `fe865d0` (`agent_phone/inbound.py`).
 | Contract | OMO class / function | File |
 | --- | --- | --- |
 | `VoicePipelinePort.start_call(session)` / `end_call(session)` | `CardVoicePipeline` | `infra/voice_pipeline.py` |
-| Router construction (DID map + SID/CARD registry + port) | `build_router(tenant, ...)` | `infra/voice_pipeline.py` |
+| Router construction (DID map + binding registry + port) | `build_router(tenant, ...)` | `infra/voice_pipeline.py` |
 | Accept path, refusal as a value | `accept_call(router, did)` | `infra/voice_pipeline.py` |
 | PBX restart hook | `pbx_restarted(router)` and `PbxRestartWatcher` | `infra/voice_pipeline.py` |
 
 `CardVoicePipeline` carries only public references forward: `session_id`,
-`did`, `agent_pubkey_hex`, `sid`, `card_id`, tenant. Agent-phone has already
-validated the SID and card id, so OMO never re-invents either format. When a
+`did`, `agent_pubkey_hex` (from `session.pubkey.value`), `sid_id` (`.sid` is a
+back-compat property), `card_id`, `acting_hash`, tenant, and
+`binding_signature_verified`. Agent-phone has already validated the binding's
+structure, so OMO never re-invents the format. When a
 stage (STT / agent / TTS) is not injected, its slot is read from the tenant
 provider registry (`speech_stt`, `llm`, `speech_tts`), so a misconfigured
 tenant fails before audio instead of mid-sentence.
@@ -26,11 +28,19 @@ tenant fails before audio instead of mid-sentence.
 | Data | Path / source | Notes |
 | --- | --- | --- |
 | DID -> agent map | `/etc/helix/telephony/did_routes.json` (`HELIX_DID_MAP` overrides) | root-owned config, never in git; the Agent-phone fixtures are fictional |
-| SID + compiled CARD per callable agent | `/etc/helix/telephony/sid_cards/<tenant>.json` (`HELIX_SID_CARDS_DIR` overrides) | one file per tenant; SID from the SID service, CARD text from the OMO compiler's **public** layer only |
+| Callable agents of one tenant | `/etc/helix/telephony/sid_cards/<tenant>.json` (`HELIX_SID_CARDS_DIR` overrides) | one file per tenant, an array of `helix.agent-identity-binding/1` records (`agent-os/contracts/agent-identity-binding.json`). The path kept its historical name; `bindings_path()` is the alias for new code |
+| Binding signature check | `_verify_binding_signatures` in `infra/voice_pipeline.py` | agent-phone validates structure only, so the Ed25519 check over the canonical body happens at the door and fails closed |
 | Provider slots | `infra/provider_registry.py` tenant overlay | credential refs only |
 
 The tenant argument keeps a call inside one company: there is no global
-SID/CARD file to fall through to.
+binding file to fall through to.
+
+Two compatibility shims exist and are tagged with contract diffs D8/D9 in
+`agent-os/contracts/agent-identity-binding.md`: agent-phone's loader calls the
+discriminator `type` and requires `card_id` to be a 64-hex card HASH, so OMO
+maps `schema` -> `type` and sends `card_hash` in that slot. Signatures are
+verified on the ORIGINAL record bytes before either mapping, because the mapping
+changes the canonical body.
 
 ## Call sites
 
