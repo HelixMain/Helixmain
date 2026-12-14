@@ -62,6 +62,14 @@ ALLOW_PATHS = {
     "dashboard/test/",
 }
 
+
+def is_allowed_path(rel: str) -> bool:
+    if any(rel.startswith(p) for p in ALLOW_PATHS):
+        return True
+    # dna-foundry/mcp keeps its tests beside the servers (`*.test.js`), not in a
+    # test/ directory. Only those files, never the server sources in the same dir.
+    return rel.startswith("dna-foundry/mcp/") and ".test." in Path(rel).name
+
 # A value full of regex metacharacters is a pattern (a scanner, a matcher, a
 # validator), not a credential. Reporting those is how a sweep loses its readers.
 PATTERN_LIKE = re.compile(r"[\[\]()\\|?*+]")
@@ -106,7 +114,7 @@ def scan() -> list[dict]:
             text = path.read_text(encoding="utf-8", errors="strict")
         except (UnicodeDecodeError, OSError):
             continue
-        allowed = any(rel.startswith(p) for p in ALLOW_PATHS)
+        allowed = is_allowed_path(rel)
         for lineno, line in enumerate(text.splitlines(), 1):
             if len(line) > 4000:
                 continue

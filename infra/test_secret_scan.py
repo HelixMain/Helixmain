@@ -81,7 +81,7 @@ class SecretScanTests(unittest.TestCase):
         easiest way to commit a key.
         """
         fake = "-".join(["sk", "proj", "AbCdEf0123456789AbCdEf0123"])
-        for i, path in enumerate(("dna-foundry/api/test/x.test.mjs", "infra/test_something.py", "dashboard/test/x.test.mjs")):
+        for i, path in enumerate(("dna-foundry/api/test/x.test.mjs", "infra/test_something.py", "dashboard/test/x.test.mjs", "dna-foundry/mcp/x.test.js")):
             with self.subTest(path=path):
                 # One file per case: the temp repo accumulates, so an exact count of 1
                 # would pass for the wrong reason on the second and third.
@@ -92,6 +92,8 @@ class SecretScanTests(unittest.TestCase):
 
     def test_placeholder_in_a_test_file_is_not_blocking(self):
         self.write("dna-foundry/api/test/x.test.mjs", 'const key = "test-key-placeholder-123";\n')
+        # MCP tests sit beside the servers, not in a test/ directory.
+        self.write("dna-foundry/mcp/x.test.js", 'const key = "test-key-placeholder-123";\n')
         res = self.scan()
         self.assertEqual(res["blocking"], 0)
 

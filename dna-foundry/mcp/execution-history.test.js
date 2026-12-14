@@ -94,7 +94,7 @@ test("removing a middle line is detected as a seq gap", () => {
 test("arguments are hashed, never stored, and keys are kept for debugging", () => {
   const file = tempFile();
   try {
-    const secret = "ceo@private.example";
+    const secret = "test-ceo-private@example.invalid";
     const note = "do not store this sentence";
     const r = history.record(
       {
@@ -195,7 +195,7 @@ test("a refused call is recorded once and history_list does not include itself",
     await rpc("initialize", { protocolVersion: "2024-11-05", capabilities: {} });
     const refused = await rpc("tools/call", {
       name: "no_such_tool",
-      arguments: { secret: "SHOULD-NOT-BE-STORED" },
+      arguments: { secret: "test-marker-do-not-store-0001" },
     });
     assert.ok(refused.error, "unknown tool is a JSON-RPC refusal");
 
@@ -218,7 +218,7 @@ test("a refused call is recorded once and history_list does not include itself",
     assert.equal(page2.entries[0].outcome, "allowed");
 
     const raw = fs.readFileSync(file, "utf8");
-    assert.ok(!raw.includes("SHOULD-NOT-BE-STORED"), "an argument value reached the ledger");
+    assert.ok(!raw.includes("test-marker-do-not-store-0001"), "an argument value reached the ledger");
   } finally {
     await close();
     fs.rmSync(file, { force: true });
