@@ -15,7 +15,7 @@ const load = createRequire(join(API_DIR, "test/encryptedSecrets.test.mjs"));
 const store = load(join(API_DIR, "dist/services/secretStore.js"));
 const registry = load(join(API_DIR, "dist/services/providerRegistry.js"));
 
-const SECRET = "sk-encrypted-store-test-value-0123456789";
+const SECRET = "test-encrypted-store-value-0123456789";
 const REF = "secret://llm/deepseek#api_key";
 const KEY_A = "ab".repeat(32);
 const KEY_B = "cd".repeat(32);

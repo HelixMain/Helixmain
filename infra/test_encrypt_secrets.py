@@ -11,7 +11,7 @@ except Exception:
     es = importlib.util.module_from_spec(spec); spec.loader.exec_module(es)
 import provider_registry as pr
 
-SECRET = "sk-encrypt-secrets-test-value"
+SECRET = "test-encrypt-secrets-value"
 REF = "secret://llm/deepseek#api_key"
 KEY = "ab" * 32
 
