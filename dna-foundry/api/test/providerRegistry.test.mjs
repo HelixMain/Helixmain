@@ -233,3 +233,113 @@ test("the dashboard view keeps fallback names AND their flags", () => {
   assert.equal(JSON.stringify(view).includes("FAKE_KEY_VALUE"), false);
 });
 
+
+// --- The eleven things the first independent reader guessed wrong ------------
+// One test per field. Each guess was reasonable from the document as it stood, so
+// each one now fails loudly instead of shipping.
+
+test("1. schema is required, and a foreign id is refused", () => {
+  withTenant({ providers: { llm: { adapter: "openai-compat", model: "m" } } });
+  assert.throws(() => registry.loadLayers("acme"), /missing `schema`/);
+  withTenant({ schema: "helix.provider-registry/2", providers: { llm: { adapter: "openai-compat" } } });
+  assert.throws(() => registry.loadLayers("acme"), /is not helix\.provider-registry\/1/);
+});
+
+test("2. an unknown slot field is refused even when the rest is valid", () => {
+  withTenant(baseDoc({ notes_for_ops: "fine" }));
+  assert.throws(() => registry.resolveSlot("llm", "acme"), /unknown slot fields/);
+});
+
+test("3. a nested model/provider section is not a slot", () => {
+  withTenant({
+    schema: "helix.provider-registry/1",
+    providers: { llm: { model: { provider: "deepseek", id: "m" } } },
+  });
+  assert.throws(() => registry.resolveSlot("llm", "acme"), /model must be a string/);
+});
+
+test("4. tiers is an object and its declaration order is kept", () => {
+  withTenant(baseDoc({ tiers: { flash: "fast-model", pro: "deep-model" }, tier: "pro" }));
+  const slot = registry.resolveSlot("llm", "acme");
+  assert.equal(slot.model, "deep-model");
+  assert.deepEqual(Object.keys(slot.tiers), ["flash", "pro"], "declaration order is the promotion order");
+
+  withTenant(baseDoc({ tiers: ["fast-model"], tier: "fast-model" }));
+  assert.throws(() => registry.resolveSlot("llm", "acme"), /tiers must be an object/);
+});
+
+test("5. the plural fallbacks key is refused", () => {
+  withTenant(baseDoc({ fallbacks: ["other-model"] }));
+  assert.throws(() => registry.resolveSlot("llm", "acme"), /unknown slot fields/);
+});
+
+test("6. retention is a string, not a turn count", () => {
+  withTenant({ ...baseDoc(), memory: { scope: "private", namespace: "acme", retention: 30 } });
+  assert.throws(() => registry.memorySection("acme"), /retention/);
+});
+
+test("7. scopes is {aspect: {role: slot}}, two levels", () => {
+  withTenant({ ...baseDoc(), scopes: { sales_outreach: { llm: { model: "sales-model" } } } });
+  assert.equal(registry.resolveSlot("llm", "acme", "sales_outreach").model, "sales-model");
+
+  withTenant({ ...baseDoc(), scopes: { llm: { adapter: "openai-compat", model: "sales-model" } } });
+  assert.throws(() => registry.loadLayers("acme"), /scopes is \{aspect: \{role: slot\}\}/);
+});
+
+test("8. tenant is a company id or null, never a layer name", () => {
+  withTenant({ ...baseDoc(), tenant: { layer: "account" } });
+  assert.throws(() => registry.loadLayers("acme"), /tenant must be a company id string or null/);
+});
+
+test("9. a derived ref uses id, not name", () => {
+  withTenant(baseDoc({ credential_ref: { kind: "derived", name: "acp-session" } }));
+  assert.throws(() => registry.resolveSlot("llm", "acme"), /kind=derived needs id/);
+
+  withTenant(baseDoc({ credential_ref: { kind: "derived", id: "acp-session" } }));
+  assert.equal(registry.resolveSlot("llm", "acme").credential_ref, "derived:acp-session");
+});
+
+test("10. memory.scope and memory.namespace have no default", () => {
+  withTenant({ ...baseDoc(), memory: { scope: "private" } });
+  assert.throws(() => registry.memorySection("acme"), /namespace/);
+  withTenant({ ...baseDoc(), memory: { namespace: "acme" } });
+  assert.throws(() => registry.memorySection("acme"), /memory\.scope/);
+});
+
+test("11. a secret:// reference is carried as-is, never mapped to an env name", () => {
+  process.env["llm/deepseek#api_key"] = "sk-test-fake-key";
+  try {
+    withTenant(baseDoc({ credential_ref: "secret://llm/deepseek#api_key" }));
+    const slot = registry.resolveSlot("llm", "acme");
+    assert.equal(slot.credential_ref, "secret://llm/deepseek#api_key");
+    assert.equal(registry.hasCredential(slot.credential_ref), false, "no store means no credential, not a guess");
+  } finally {
+    delete process.env["llm/deepseek#api_key"];
+  }
+});
+
+test("a known role this runtime does not serve is carried, then refused at selection", () => {
+  withTenant({
+    schema: "helix.provider-registry/1",
+    providers: {
+      llm: { adapter: "openai-compat", model: "m", credential_ref: "env:KEY" },
+      image: { adapter: "openai-compat", model: "flux", credential_ref: "env:KEY" },
+    },
+  });
+  process.env.HELIX_SERVED_ROLES = "llm";
+  try {
+    const layers = registry.loadLayers("acme");
+    assert.ok("image" in layers[layers.length - 1].doc.providers, "loading a shared file must not fail");
+    assert.throws(
+      () => registry.selectSlot("image", "acme"),
+      (err) => err.code === "PORT_UNSUPPORTED_CAPABILITY" && /not served/.test(err.message),
+    );
+  } finally {
+    delete process.env.HELIX_SERVED_ROLES;
+  }
+});
+
+test("an unknown role NAME is still refused at load: typo protection survives", () => {
+  withTenant({ schema: "helix.provider-registry/1", providers: { telephonyy: { adapter: "openai-compat" } } });
+  assert.throws(() => registry.loadLayers("acme"), /unknown role/);
+});

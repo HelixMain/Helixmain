@@ -13,6 +13,10 @@ Three verdicts, and only three:
 | `fail` | contacted it, or could not; carries a normalized code |
 | `skip` | never contacted anything: no credential, or a local adapter with no endpoint |
 
+A role the contract knows but this runtime does not serve is also a `skip`, naming
+the role: it is someone else's provider to test, not a failure in this deployment. A
+role name that is not in the contract table at all is still a refusal.
+
 `skip` exists because a probe that "passes" without a network call is worse than
 no probe: it puts a green light over a deployment nobody has tested. The report
 therefore has two booleans, not one:

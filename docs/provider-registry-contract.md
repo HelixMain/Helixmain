@@ -63,6 +63,41 @@ and honoured by the call path; `health` lets a provider that does not serve
 per layer; absent is `null`, never a default scope, because the default would
 decide who sees a customer's data.
 
+## The first independent reader, and what it caught
+
+Helix-agent (`6b270ad`) implemented the doc and schema and guessed wrong eleven
+times, each guess reasonable from the document as it stood. Every one is now a
+sentence in the doc, a description in the schema, and a test in this repo.
+
+| # | What was ambiguous | Now stated, and tested |
+| --- | --- | --- |
+| 1 | `schema` looked optional | Required, exactly `helix.provider-registry/1`; a document without it is refused. |
+| 2 | "fail closed" read as "merge or ignore unknowns" | Refused at every level; there is no merge of an unknown key. |
+| 3 | Slots looked like `providers.<id>` plus a `model.provider` section | Slots are `providers.<role>`, one per role, and a nested model section is refused because `model` stops being a string. |
+| 4 | `tiers` read as a list | An object `{tier: model}` whose **declaration order is the promotion order**; a list is refused. |
+| 5 | `fallbacks` (plural) got implemented | `fallback`, singular; the plural key is an unknown field. |
+| 6 | `retention` read as a turn count | A string: `keep`, `session`, `ttl:N[s|m|h|d]`. |
+| 7 | `scopes` read as `{role: slot}` | `{aspect: {role: slot}}`; the one-level form is refused rather than left silently inert. |
+| 8 | `tenant` read as the layer name | A company id string or `null`. |
+| 9 | `{"kind": "derived", "name": …}` | `id`; `name` belongs to `env` and is refused for derived. |
+| 10 | `memory` looked defaultable | `scope` and `namespace` are required with no default. |
+| 11 | `secret://…#api_key` nearly got translated to an env var name | Carried as a secret reference; with no store it fails to resolve and says so. (The `#` was also missing from the ref pattern, so the documented example was rejected: fixed in both readers and the schema.) |
+
+### The shared-file rule, adopted
+
+The reader hit this head-on: one account or tenant file legitimately names roles
+another runtime serves (`image`, `telephony`). Refusing those at load makes one
+file unreadable by every runtime. The rule, now in the doc, the schema description
+and both readers:
+
+| Role status | Behaviour |
+| --- | --- |
+| In the contract table, served here | loaded, selectable |
+| In the contract table, **not** served here | **carried at load**, refused at selection (`PORT_UNSUPPORTED_CAPABILITY` naming the role), **`skip`** in health |
+| **Not** in the table (a typo) | refused at **load**, because typo protection is the reason the list is closed |
+
+OMO declares what it serves through `HELIX_SERVED_ROLES` (default: all nine).
+
 ## The follow-up: every call goes through selection + retry
 
 | Before | After |
@@ -84,15 +119,16 @@ accounts that never wrote a registry file.
 
 | Suite | Before | After |
 | --- | --- | --- |
-| `infra` (unittest discover) | 104 OK, skipped=16 | 144 OK, skipped=16 |
-| API (`npm test`, node:test) | 46 pass | 63 pass |
+| `infra` (unittest discover) | 104 OK, skipped=16 | 162 OK, skipped=16 |
+| API (`npm test`, node:test) | 46 pass | 76 pass |
 | compiler | 62 pass | 62 pass |
 | MCP | 40 pass | 40 pass |
 
-New: `infra/test_provider_contract.py` (20 tests, fail-closed cases among them),
-`infra/test_provider_client.py` (20 tests), `test/providerRegistry.test.mjs` (9
-added), `test/providerCall.test.mjs` (8, including "a 429 is retried on the same
-call" and "a 401 is NOT retried: one attempt, then the code").
+New: `infra/test_provider_contract.py` (38 tests: fail-closed cases plus one per
+independent-reader finding), `infra/test_provider_client.py` (20 tests),
+`test/providerRegistry.test.mjs` (22 added, including one per finding),
+`test/providerCall.test.mjs` (8, including "a 429 is retried on the same call" and
+"a 401 is NOT retried: one attempt, then the code").
 
 The two tests the request asked for by name:
 
@@ -108,8 +144,8 @@ The two tests the request asked for by name:
 Commands:
 
 ```bash
-python3 -m unittest discover -s infra -p "test_*.py"      # 144 OK
-cd dna-foundry/api && npm test                            # 63 pass
+python3 -m unittest discover -s infra -p "test_*.py"      # 162 OK
+cd dna-foundry/api && npm test                            # 76 pass
 ```
 
 ## Known limits
@@ -121,6 +157,8 @@ cd dna-foundry/api && npm test                            # 63 pass
 - `scopes` (tenant aspect) overrides apply to `providers` only; a per-aspect
   `memory` or `health` override is not in the schema, so a document that tries it
   is refused rather than half-applied.
-- Helix-agent has to accept `tiers`/`tier` (or refuse documents that use them) and
-  decide how it handles the three OMO-only roles. That is its one change; the rest
-  of its shape is adopted.
+- Helix-agent still has to accept string entries in `fallback` and resolve
+  `tiers`/`tier`; its own reader stays as it is otherwise. The role question is
+  answered by the shared-file rule above, so no decision is outstanding.
+- `memory` and `scopes` overrides do not combine: an aspect may override `providers`
+  only. A document that puts `memory` inside an aspect is refused, not half-applied.

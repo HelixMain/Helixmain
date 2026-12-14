@@ -34,7 +34,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULTS_PATH = REPO_ROOT / "agent-os" / "contracts" / "provider-registry.defaults.json"
 
 REF_RE = re.compile(
-    r"^(env:[A-Z_][A-Z0-9_]*|secret://[A-Za-z0-9_./:-]+|derived:[a-z0-9-]+)$"
+    # `#` because a secret reference names an item inside a store:
+    # secret://llm/deepseek#api_key. Rejecting it would push a reader towards
+    # inventing a translation to an env var name, which is the bug this form prevents.
+    r"^(env:[A-Z_][A-Z0-9_]*|secret://[A-Za-z0-9_./:#-]+|derived:[a-z0-9-]+)$"
 )
 FORBIDDEN_KEYS = {
     "api_key", "apikey", "apiKey", "secret", "token", "password",
@@ -102,13 +105,18 @@ def _load_json(path: Path, label: str) -> dict[str, Any]:
         _die(f"{label} must be a JSON object ({path})")
     _reject_raw_secrets(doc, str(path))
     schema = doc.get("schema")
-    if schema is not None and schema != SCHEMA:
+    if schema is None:
+        _die(f"{label} is missing `schema`; a registry document must say it is {SCHEMA}")
+    if schema != SCHEMA:
         _die(f"{label} schema {schema!r} is not {SCHEMA}")
     unknown = set(doc) - DOC_KEYS
     if unknown:
         # Fail closed. Ignoring a field we do not understand is how a `enabled: false`
         # or a `scope: private` gets read as its opposite.
         _die(f"{label} has unknown top-level fields: {', '.join(sorted(unknown))}")
+    tenant = doc.get("tenant")
+    if tenant is not None and not isinstance(tenant, str):
+        _die(f"{label} tenant must be a company id string or null, not {type(tenant).__name__}")
     _check_roles(doc.get("providers"), f"{label}.providers")
     for aspect, scoped in (doc.get("scopes") or {}).items():
         if not isinstance(scoped, dict):
@@ -168,9 +176,11 @@ def normalize_ref(ref: Any, where: str = "registry") -> Any:
             _die(f"{where} credential_ref kind=file needs `path`")
         return f"file:{path}"
     if kind == "derived":
-        ident = ref.get("id") or ref.get("name")
+        # `id`, not `name`: a derived credential is not an environment variable, and
+        # accepting `name` here is how a secret:// reference would get reinterpreted.
+        ident = ref.get("id")
         if not isinstance(ident, str) or not ident:
-            _die(f"{where} credential_ref kind=derived needs `id`")
+            _die(f"{where} credential_ref kind=derived needs `id` (not `name`)")
         return f"derived:{ident}"
     _die(f"{where} credential_ref kind {kind!r} is not env, file, or derived")
 
@@ -209,6 +219,20 @@ def _merge_slot(base: dict[str, Any], overlay: dict[str, Any], where: str) -> di
 
 
 def _check_slot_limits(slot: dict[str, Any], where: str) -> None:
+    """Type-check the fields a reader will hand to a caller.
+
+    A slot whose `model` is an object (someone's nested model/provider section) or
+    whose `tiers` is a list is not a slot; it is a different shape that happens to
+    share key names. Checking here means such a document is refused at load instead
+    of failing later inside a request.
+    """
+    for key in ("model", "base_url", "adapter"):
+        if key in slot and slot[key] is not None and not isinstance(slot[key], str):
+            _die(f"{where} {key} must be a string")
+    tiers = slot.get("tiers")
+    if tiers is not None:
+        if not isinstance(tiers, dict) or any(not isinstance(v, str) for v in tiers.values()):
+            _die(f"{where} tiers must be an object of {{tier: model}}, not a list")
     for key in ("max_output_tokens", "timeout_sec"):
         value = slot.get(key)
         if value is None:
@@ -357,6 +381,7 @@ def resolve_role(
         "model": model,
         "tier": tier,
         "fallback": normalize_fallback(merged.get("fallback")),
+        "tiers": dict(merged.get("tiers") or {}),
         "credential_ref": merged.get("credential_ref"),
         "enabled": _slot_enabled(merged),
         "capabilities": _slot_capabilities(merged),
@@ -395,6 +420,21 @@ def health_spec(role: str, tenant: str | None = None) -> dict[str, Any]:
     return {**spec, "base_url": (slot.get("base_url") or "").rstrip("/"), "timeout_sec": slot.get("timeout_sec")}
 
 
+def served_roles() -> set[str]:
+    """Roles this runtime can actually serve.
+
+    The role list in the contract is a vocabulary; what one binary serves is a
+    property of that binary. A shared account file may legitimately name `image` or
+    `telephony` while a runtime only does `llm`, so those are carried at load and
+    refused here, at selection, with a skip in health. Loading must not fail on
+    them, or one file becomes unreadable by every runtime but the biggest.
+    """
+    raw = os.environ.get("HELIX_SERVED_ROLES", "").strip()
+    if not raw:
+        return set(ROLES)
+    return {part.strip() for part in raw.split(",") if part.strip()}
+
+
 class SelectionError(RegistryError):
     """No candidate can serve this request. Carries a card-protocol code so a
     caller can decide without parsing English."""
@@ -420,6 +460,15 @@ def select(
     or answers a capability it never claimed. When nothing qualifies, the error
     names the capability and lists why each candidate was skipped.
     """
+    served = served_roles()
+    if role not in served:
+        raise SelectionError(
+            "PORT_UNSUPPORTED_CAPABILITY",
+            f"role {role} is known but not served by this runtime (serving: {', '.join(sorted(served))})",
+            role=role,
+            capability=capability,
+            skipped=[],
+        )
     slot = resolve_role(role, tenant=tenant, aspect=aspect)
     candidates: list[dict[str, Any]] = [{
         "model": slot.get("model"),
@@ -559,6 +608,10 @@ def lookup_ref(ref: str | None) -> str:
         except OSError:
             return ""
     if ref.startswith("secret://"):
+        # A secret reference stays a secret reference. With no store configured this
+        # returns empty (the caller then reports "did not resolve"); it is NEVER
+        # reinterpreted as an env var name, because a guess that happens to match an
+        # unrelated variable is a credential swap nobody would notice.
         path = secrets_path()
         if path is None or not path.is_file():
             return ""

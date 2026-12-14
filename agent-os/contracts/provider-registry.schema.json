@@ -16,13 +16,13 @@
       "type": [
         "string",
         "null"
-      ]
+      ],
+      "description": "The company id (slug), or null. NOT a layer name: layers describe where a file sits, not a field value."
     },
     "providers": {
       "type": "object",
-      "additionalProperties": {
-        "$ref": "#/$defs/slot"
-      },
+      "additionalProperties": false,
+      "description": "Slots live at providers.<role>, keyed by the role from the contract table, one slot per role. There is no providers.<id> and no model.provider section. A key that is not a role in the table is REFUSED at load (a typo must fail loudly). A role in the table that this runtime does not serve is CARRIED at load and refused only at selection, with a skip in health, so one shared account file stays readable by every runtime.",
       "properties": {
         "llm": {
           "$ref": "#/$defs/slot"
@@ -55,13 +55,40 @@
     },
     "scopes": {
       "type": "object",
+      "description": "Per-aspect overrides, two levels deep: {aspect: {role: slot}}. The outer key is an aspect (a job), the inner key is a role. A one-level {role: slot} map is a different shape and is refused rather than left silently inert.",
       "additionalProperties": {
         "type": "object",
-        "additionalProperties": {
-          "$ref": "#/$defs/slot"
+        "additionalProperties": false,
+        "properties": {
+          "llm": {
+            "$ref": "#/$defs/slot"
+          },
+          "image": {
+            "$ref": "#/$defs/slot"
+          },
+          "video": {
+            "$ref": "#/$defs/slot"
+          },
+          "jingle": {
+            "$ref": "#/$defs/slot"
+          },
+          "speech_tts": {
+            "$ref": "#/$defs/slot"
+          },
+          "speech_stt": {
+            "$ref": "#/$defs/slot"
+          },
+          "embeddings": {
+            "$ref": "#/$defs/slot"
+          },
+          "memory": {
+            "$ref": "#/$defs/slot"
+          },
+          "telephony": {
+            "$ref": "#/$defs/slot"
+          }
         }
-      },
-      "description": "Per-aspect overrides: {'aspect': {role: slot}} applied only from the tenant layer, above the tenant defaults."
+      }
     },
     "subscriptions": {
       "type": "array",
@@ -80,7 +107,7 @@
             "private",
             "public"
           ],
-          "description": "private: memory is the company's alone and never enters a public bundle. public: memory may be summarised into customer-facing grounding. Default private; nothing is public unless the owner made it so."
+          "description": "REQUIRED, no default: a document that omits it is refused, because the default would decide who sees a customer's data. private: memory is the company's alone and never enters a public bundle. public: it may be summarised into customer-facing grounding."
         },
         "namespace": {
           "type": "string",
@@ -91,7 +118,7 @@
         "retention": {
           "type": "string",
           "pattern": "^(keep|session|ttl:[1-9][0-9]*[smhd])$",
-          "description": "keep (default) keeps everything, session drops on restart, ttl:N[s|m|h|d] drops after N units."
+          "description": "A STRING, not a turn count: keep (default), session, or ttl:N[s|m|h|d]."
         },
         "adapter": {
           "type": "string",
@@ -129,10 +156,11 @@
           "type": "object",
           "additionalProperties": {
             "type": "string"
-          }
+          },
+          "description": "Tier name -> model id, e.g. {\"flash\": \"deepseek-chat\", \"pro\": \"deepseek-reasoner\"}. An OBJECT, not a list, and DECLARATION ORDER IS SIGNIFICANT: selection walks tiers in the order written, because that order is the promotion order the owner chose. Do not sort or re-bucket it."
         },
         "fallback": {
-          "description": "Ordered alternatives for the same role. A string is a model name on the same adapter; an object may also disable itself or restrict capabilities, so a fallback can be 'the next model' or 'the same model on the tier that still has quota'.",
+          "description": "Ordered alternatives for the same role. SINGULAR field: there is no `fallbacks`, and a plural key is an unknown field and is refused. A string is a model on the same adapter; an object may also disable itself or restrict capabilities, so a fallback can be 'the next model' or 'the same model on the tier that still has quota'. Order is priority.",
           "type": "array",
           "items": {
             "oneOf": [
@@ -173,7 +201,7 @@
           "oneOf": [
             {
               "type": "string",
-              "pattern": "^(env:[A-Z_][A-Z0-9_]*|secret://[A-Za-z0-9_./:-]+|derived:[a-z0-9-]+)$"
+              "pattern": "^(env:[A-Z_][A-Z0-9_]*|secret://[A-Za-z0-9_./:#-]+|derived:[a-z0-9-]+)$"
             },
             {
               "type": "object",
@@ -361,7 +389,7 @@
       }
     },
     "providerRef": {
-      "description": "Canonical credential reference.",
+      "description": "Canonical credential reference. A secret:// form stays a secret reference: with no secret store configured, resolution fails and says so. It is never mapped to an environment variable name by guessing.",
       "oneOf": [
         {
           "type": "string",
@@ -385,7 +413,7 @@
             "name": {
               "type": "string",
               "pattern": "^[A-Z_][A-Z0-9_]*$",
-              "description": "For kind=env."
+              "description": "For kind=env only."
             },
             "path": {
               "type": "string",
@@ -393,7 +421,7 @@
             },
             "id": {
               "type": "string",
-              "description": "For kind=derived: a named derived credential."
+              "description": "For kind=derived. The key is `id`; `name` belongs to env only, and {\"kind\":\"derived\",\"name\":...} is refused."
             }
           },
           "description": "Object form required by helix-agent: {kind: env|file, name|path}. Readers normalise it to the string form before use; writers SHOULD emit the string form."

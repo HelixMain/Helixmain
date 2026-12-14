@@ -11,7 +11,10 @@ export const REGISTRY_SCHEMA = "helix.provider-registry/1";
 /** A registry document we cannot honour: malformed, secret-bearing, or unknown. */
 export class RegistryError extends Error {}
 
-const REF_RE = /^(env:[A-Z_][A-Z0-9_]*|secret:\/\/[A-Za-z0-9_./:-]+|derived:[a-z0-9-]+|file:\/.*)$/;
+// `#` because a secret reference names an item inside a store:
+// secret://llm/deepseek#api_key. Rejecting it pushes a reader towards inventing an
+// env-var translation, which is the bug the form exists to prevent.
+const REF_RE = /^(env:[A-Z_][A-Z0-9_]*|secret:\/\/[A-Za-z0-9_./:#-]+|derived:[a-z0-9-]+|file:\/.*)$/;
 
 /** The roles this contract knows. Closed on purpose: a typo would otherwise be a
  *  silently unused slot, and the caller would fall back to defaults the owner did
@@ -67,6 +70,8 @@ export interface ProviderSlot {
   model: string | null;
   tier: string | null;
   fallback: FallbackEntry[];
+  /** tier -> model, in declaration order (the promotion order). */
+  tiers: Record<string, string>;
   credential_ref: string | null;
   /** False means the slot is deliberately off: selection skips it. */
   enabled: boolean;
@@ -160,8 +165,14 @@ function readDoc(file: string): Record<string, Json> {
   }
   rejectRawSecrets(doc, file);
   const schema = doc.schema;
-  if (typeof schema === "string" && schema !== REGISTRY_SCHEMA) {
-    throw new RegistryError(`${file} schema ${schema} is not ${REGISTRY_SCHEMA}`);
+  if (schema === undefined) {
+    throw new RegistryError(`${file} is missing \`schema\`; a registry document must say it is ${REGISTRY_SCHEMA}`);
+  }
+  if (schema !== REGISTRY_SCHEMA) {
+    throw new RegistryError(`${file} schema ${String(schema)} is not ${REGISTRY_SCHEMA}`);
+  }
+  if (doc.tenant !== undefined && doc.tenant !== null && typeof doc.tenant !== "string") {
+    throw new RegistryError(`${file} tenant must be a company id string or null, not ${typeof doc.tenant}`);
   }
   const unknown = Object.keys(doc).filter((k) => !DOC_KEYS.has(k));
   if (unknown.length) {
@@ -173,6 +184,25 @@ function readDoc(file: string): Record<string, Json> {
   for (const role of Object.keys(providers ?? {})) {
     if (!(ROLES as readonly string[]).includes(role)) {
       throw new RegistryError(`${file} names unknown role ${role}; known roles: ${ROLES.join(", ")}`);
+    }
+  }
+  // scopes is {aspect: {role: slot}}, two levels. The one-level form is refused
+  // rather than left silently inert, which is what a shape mismatch becomes when
+  // nobody validates it.
+  const scopes = doc.scopes;
+  if (scopes !== undefined && scopes !== null) {
+    const aspects = asRecord(scopes);
+    if (!aspects) throw new RegistryError(`${file} scopes must be an object of aspects`);
+    for (const [aspect, roles] of Object.entries(aspects)) {
+      const roleMap = asRecord(roles);
+      if (!roleMap) throw new RegistryError(`${file} scopes.${aspect} must be an object of roles`);
+      for (const role of Object.keys(roleMap)) {
+        if (!(ROLES as readonly string[]).includes(role)) {
+          throw new RegistryError(
+            `${file} scopes.${aspect} names unknown role ${role}; scopes is {aspect: {role: slot}}, not {role: slot}`,
+          );
+        }
+      }
     }
   }
   return doc;
@@ -206,9 +236,12 @@ export function normalizeRef(ref: Json | undefined, where: string): string | nul
     return `file:${rec.path}`;
   }
   if (kind === "derived") {
-    const id = typeof rec.id === "string" ? rec.id : rec.name;
-    if (typeof id !== "string" || !id) throw new RegistryError(`${where} credential_ref kind=derived needs id`);
-    return `derived:${id}`;
+    // `id`, not `name`: a derived credential is not an environment variable, and
+    // accepting `name` is how a secret:// reference gets reinterpreted by accident.
+    if (typeof rec.id !== "string" || !rec.id) {
+      throw new RegistryError(`${where} credential_ref kind=derived needs id (not name)`);
+    }
+    return `derived:${rec.id}`;
   }
   throw new RegistryError(`${where} credential_ref kind ${String(kind)} is not env, file, or derived`);
 }
@@ -246,6 +279,19 @@ function mergeSlot(base: Record<string, Json> | null, slot: Record<string, Json>
   checkRef(merged.credential_ref ?? null, where);
   if (typeof merged.adapter !== "string" || !merged.adapter) {
     throw new RegistryError(`${where} is missing adapter`);
+  }
+  for (const key of ["model", "base_url", "adapter"] as const) {
+    const value = merged[key];
+    if (value !== undefined && value !== null && typeof value !== "string") {
+      throw new RegistryError(`${where} ${key} must be a string`);
+    }
+  }
+  const tiers = merged.tiers;
+  if (tiers !== undefined && tiers !== null) {
+    const rec = asRecord(tiers);
+    if (!rec || Object.values(rec).some((v) => typeof v !== "string")) {
+      throw new RegistryError(`${where} tiers must be an object of {tier: model}, not a list`);
+    }
   }
   for (const key of ["max_output_tokens", "timeout_sec"] as const) {
     const value = merged[key];
@@ -338,6 +384,7 @@ export function resolveSlot(role: string, tenant?: string, aspect?: string): Pro
     model,
     tier,
     fallback: normalizeFallback(merged.fallback, `role ${role}`),
+    tiers: (asRecord(merged.tiers) ?? {}) as Record<string, string>,
     credential_ref: typeof merged.credential_ref === "string" ? merged.credential_ref : null,
     enabled: merged.enabled !== false,
     capabilities: Array.isArray(merged.capabilities) ? (merged.capabilities as string[]) : null,
@@ -378,6 +425,20 @@ export function normalizeFallback(entries: Json | undefined, where: string): Fal
   return out;
 }
 
+/** Roles this runtime can actually serve. The contract's role list is a
+ *  vocabulary; what one binary serves is a property of that binary, so a shared
+ *  account file may name `image` while this runtime only does `llm`. Those are
+ *  carried at load and refused here, at selection. */
+export function servedRoles(): string[] {
+  const raw = (process.env.HELIX_SERVED_ROLES ?? "").trim();
+  if (!raw) return [...ROLES];
+  return raw.split(",").map((s) => s.trim()).filter(Boolean);
+}
+
+export function roleIsServed(role: string): boolean {
+  return servedRoles().includes(role);
+}
+
 /** First candidate that is enabled AND declares the capability, or a refusal. */
 export function selectSlot(
   role: string,
@@ -385,6 +446,15 @@ export function selectSlot(
   capability?: string,
   aspect?: string,
 ): ProviderSlot & { chosen: "primary" | "fallback"; skipped: Array<{ model: string | null; reason: string; declared?: string[] }> } {
+  if (!roleIsServed(role)) {
+    throw new SelectionError(
+      "PORT_UNSUPPORTED_CAPABILITY",
+      `role ${role} is known but not served by this runtime (serving: ${servedRoles().join(", ")})`,
+      role,
+      capability ?? null,
+      [],
+    );
+  }
   const slot = resolveSlot(role, tenant, aspect);
   const candidates: Array<{ model: string | null; enabled: boolean; capabilities: string[] | null; kind: "primary" | "fallback" }> = [
     { model: slot.model, enabled: slot.enabled, capabilities: slot.capabilities, kind: "primary" },

@@ -177,6 +177,18 @@ def probe(
         "detail": "",
     }
 
+    if role in registry.ROLES and role not in registry.served_roles():
+        # A role the contract knows but this runtime does not serve: a skip, not a
+        # failure. Failing would make a dashboard report a problem with someone
+        # else's provider. A name outside the table is a different case and falls
+        # through to select(), which refuses it.
+        result.update(
+            status="skip",
+            detail=f"role {role} is not served by this runtime: not contacted",
+        )
+        result["latency_ms"] = int((time.monotonic() - started) * 1000)
+        return result
+
     try:
         slot = registry.select(role, tenant=tenant, capability=capability)
     except registry.SelectionError as exc:
