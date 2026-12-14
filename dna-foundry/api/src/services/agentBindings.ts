@@ -42,7 +42,12 @@ export const CHANNELS = ["messaging", "phone", "video", "transaction"] as const;
 
 export type BindingStatus = "active" | "paused" | "stale" | "revoked";
 
+export const BINDING_VERSION = 1;
+
 export interface AgentBinding {
+  /** Readable version of this record. Required by the contract: a consumer must be
+   *  able to see which shape it is reading, and refuse one it does not know. */
+  version: 1;
   binding_id: string;
   company_id: string;
   agent_id: string;
@@ -120,12 +125,36 @@ function writeAtomic(file: string, value: unknown): void {
   fs.renameSync(tmp, file);
 }
 
+/** A stored record that is not the shape the contract describes. */
+export class BindingRecordError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "BindingRecordError";
+  }
+}
+
 function readBinding(file: string): AgentBinding | undefined {
+  let raw: string;
   try {
-    return JSON.parse(fs.readFileSync(file, "utf8")) as AgentBinding;
+    raw = fs.readFileSync(file, "utf8");
   } catch {
     return undefined;
   }
+  let binding: AgentBinding;
+  try {
+    binding = JSON.parse(raw) as AgentBinding;
+  } catch {
+    return undefined;
+  }
+  // Fail closed on the version, because that is the one field whose absence or
+  // wrongness means we are reading a shape we do not know. Silently treating it as
+  // v1 is how a future shape changes a consumer without anyone deciding it should.
+  if (binding.version !== BINDING_VERSION) {
+    throw new BindingRecordError(
+      `${file} is version ${JSON.stringify(binding.version)}, this build reads version ${BINDING_VERSION}`,
+    );
+  }
+  return binding;
 }
 
 export function listBindings(root: string, companyId: string): AgentBinding[] {
@@ -216,6 +245,7 @@ export function bindAgent(root: string, companyId: string, input: BindInput): St
   }
 
   const binding: AgentBinding = {
+    version: BINDING_VERSION,
     binding_id: `bind_${crypto.randomBytes(9).toString("hex")}`,
     company_id: companyId,
     agent_id,

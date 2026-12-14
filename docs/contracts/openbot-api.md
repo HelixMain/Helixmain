@@ -40,6 +40,7 @@ Rules that make this safe rather than polite:
 
 ```json
 {
+  "version": 1,
   "company_id": "acme-robotics",
   "name": "Acme Robotics",
   "tagline": "We ship",
@@ -63,8 +64,14 @@ Rules that make this safe rather than polite:
 `GET /companies/{company_id}/agents` → `{ bindings: [OpenBotAgentBinding] }`
 
 `POST /companies/{company_id}/agents` (owner credential today; **OpenBot path
-proposed**: operator key + `X-OpenBot-Binding: 1`) with a binding body minus
-`binding_id`/`created_at` → `201` with the stored binding.
+proposed**: operator key + `X-OpenBot-Binding: 1`) with a binding body minus the
+fields the store owns: `version`, `binding_id`, `created_at` → `201` with the stored
+binding.
+
+Both records carry `"version": 1`, required and readable from the record. A consumer
+that meets a version it does not know must refuse the record rather than read it as
+v1, because silently reading an unknown shape is how a shape changes underneath a
+consumer.
 
 Implemented in `dna-foundry/api/src/services/agentBindings.ts` and documented in
 [../agent-bindings.md](../agent-bindings.md); `refresh` and `revoke` are additive

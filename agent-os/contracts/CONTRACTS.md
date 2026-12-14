@@ -21,10 +21,10 @@ the only rows that may appear here.
 | Contract | File(s) | Version | Consumed by | Last amendment |
 | --- | --- | --- | --- | --- |
 | Business card | `agent-os/contracts/dna-card.json`, `agent-os/contracts/business-card-spec.md`, `agent-os/contracts/card-format-compatibility.md` | `business-card/0.2` (accepted standard); `0.1` parsed only | OMO compiler/api/dashboard, upstream `card-protocol`, agent-voice, OpenBot card agents | 2026-12-14 · owner decision: adopt `0.2`; spec retitled, decision A marked superseded |
-| Agent binding record | `agent-os/contracts/openbot-agent-binding.json` | `1` (unversioned in file) | OpenBot platform, helix-agent, OMO (`services/agentBindings.ts`) | 2026-12-14 · `da6bc50` first published; store implemented later without changing the shape |
+| Agent binding record | `agent-os/contracts/openbot-agent-binding.json` | `1` const, required | OpenBot platform, helix-agent, OMO (`services/agentBindings.ts`) | 2026-12-14 · `version: 1` added as a required const; the store writes and checks it |
 | Provider registry | `agent-os/contracts/provider-registry.schema.json`, `agent-os/contracts/provider-registry.md` | `helix.provider-registry/1` | helix-agent, OpenBot dashboard, OMO dashboard + provisioning | 2026-12-14 · `9d1a68e` eleven ambiguities closed, shared-file role rule adopted |
 | Provider config | `agent-os/contracts/openbot-provider-config.json` | `helix.provider-registry/1` (embedded `schema` const) | OpenBot platform | 2026-12-14 · `da6bc50` first published |
-| Company record | `agent-os/contracts/openbot-company.json` | `1` (unversioned in file) | OpenBot platform | 2026-12-14 · `da6bc50` first published |
+| Company record | `agent-os/contracts/openbot-company.json` | `1` const, required | OpenBot platform | 2026-12-14 · `version: 1` added as a required const |
 | Session context | `agent-os/contracts/session-context.json`, `agent-os/contracts/session-context.md` | `1` (unversioned in file) | OMO swarm (every channel loads it first), SID (identity reference), SparkGatekeeper (the embedded grant), OpenBot runtimes | 2026-12-13 · `f7e344b` `sid_id` aligned with the SID steward interface |
 | Agent identity binding | `agent-os/contracts/agent-identity-binding.json`, `agent-os/contracts/agent-identity-binding.md` | `helix.agent-identity-binding/1` | SID, agent-phone (SID/CARD registry file), the browser door (Nostr `kind:0`) and the mesh door (Card Genesis) | 2026-12-14 · `e5ad04c` ported to agent-phone `fc5b5c7` binding registry |
 | Telephony port | `docs/telephony-port-omo.md` | `1` (prose contract, no marker) | agent-phone (`InboundRouter`) | 2026-12-14 · `6a28440` binding records handed over unchanged (agent-phone `c05de82`) |
@@ -37,12 +37,15 @@ Three cases, and the index must say which one applies:
 | --- | --- | --- |
 | A `helix.<name>/<n>` string | a `const` in the record, or the schema `$id` | `helix.provider-registry/1`, `helix.agent-identity-binding/1` |
 | A `format` string | the card frontmatter, because a card is a document before it is data | `business-card/0.2` |
-| Nothing | the file has no marker; the index records `1` and says so | the three `openbot-*.json` schemas, `session-context.json` |
+| Nothing | the file has no marker; the index records `1` and says so | `session-context.json` |
 
-An unversioned file is a debt, not a style choice. Adding a `schema` const to those
-records now would change shapes that OpenBot already reads, so the debt is recorded
-rather than paid silently: when one of them next changes for a real reason, it gains
-its `helix.<name>/2` marker in that commit.
+An unversioned file is a debt, not a style choice. The binding record and the company
+record paid theirs on 2026-12-14 with a required `"version": 1`; the store writes it
+and refuses a record that carries a version it does not know. `session-context.json`
+still has no marker: it is read by the swarm and by SID, so it gets one the next time
+its shape changes for a real reason, in that commit, rather than as a cosmetic edit
+now. `openbot-provider-config.json` needs none: it already names its shape with
+`schema: helix.provider-registry/1`.
 
 **Bumping:** additive and optional is a minor amendment, recorded in the row and the
 file; anything that removes a field, adds a required one, or changes the meaning of

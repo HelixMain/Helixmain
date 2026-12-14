@@ -85,6 +85,8 @@ test("a binding records the card version and hash it was grounded on", async () 
   assert.equal(res.status, 201, JSON.stringify(res.json));
   const binding = res.json.binding;
   assert.match(binding.binding_id, /^bind_[a-z0-9]{8,}$/);
+  // The contract makes the record version readable from the record itself.
+  assert.equal(binding.version, 1);
   assert.equal(binding.company_id, a.slug);
   assert.equal(binding.status, "active");
   assert.equal(binding.card_version, card.version ?? 1);
@@ -96,6 +98,7 @@ test("a binding records the card version and hash it was grounded on", async () 
   );
   assert.equal(onDisk.card_hash, binding.card_hash);
   assert.equal(onDisk.card_version, binding.card_version);
+  assert.equal(onDisk.version, 1, "the version is stored, not implied by the file name");
 });
 
 test("a binding without a card is refused (nothing to be grounded on)", async () => {
@@ -261,4 +264,39 @@ test("a company key cannot bind (that is an owner act)", async () => {
     body: { agent_id: "x", runtime: "openbot", role: "sales", channels: ["messaging"] },
   });
   assert.equal(res.status, 403);
+});
+
+test("a stored binding that claims an unknown version is refused, not guessed at", async () => {
+  const h = await signup(api, "Version Veg");
+  const created = await h.c.req("POST", `/companies/${h.slug}/agents`, {
+    headers: h.owner,
+    body: { agent_id: "v-bot", runtime: "openbot", role: "sales", channels: ["messaging"] },
+  });
+  assert.equal(created.status, 201);
+  const id = created.json.binding.binding_id;
+
+  const file = join(api.companies, h.slug, "agent-bindings", `${id}.json`);
+  const record = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify({ ...record, version: 2 }, null, 2));
+
+  const res = await h.c.req("GET", `/companies/${h.slug}/agents/${id}`, { headers: h.company });
+  assert.equal(res.status, 500, "a shape this build does not know must not be served");
+  assert.match(JSON.stringify(res.json), /version/i);
+});
+
+test("a stored binding with no version at all is refused the same way", async () => {
+  const i = await signup(api, "Versionless Veg");
+  const created = await i.c.req("POST", `/companies/${i.slug}/agents`, {
+    headers: i.owner,
+    body: { agent_id: "v-bot", runtime: "openbot", role: "sales", channels: ["messaging"] },
+  });
+  const id = created.json.binding.binding_id;
+  const file = join(api.companies, i.slug, "agent-bindings", `${id}.json`);
+  const record = JSON.parse(readFileSync(file, "utf8"));
+  delete record.version;
+  writeFileSync(file, JSON.stringify(record, null, 2));
+
+  const res = await i.c.req("GET", `/companies/${i.slug}/agents/${id}`, { headers: i.company });
+  assert.equal(res.status, 500);
+  assert.match(JSON.stringify(res.json), /version/i);
 });

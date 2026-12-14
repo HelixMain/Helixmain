@@ -1,1 +1,109 @@
-{"$id":"https://helixmain.ai/contracts/openbot-company.json","$schema":"https://json-schema.org/draft/2020-12/schema","title":"OpenBotCompanyView","description":"What OpenBot reads about ONE company. Identity and public facts only: no margins, no internal policy, no owner/staff contact details. Anything a customer-facing agent must not say is absent here by construction, not filtered at the edge.","type":"object","additionalProperties":false,"required":["company_id","name","card_version","card_hash","acting_hash","status","channels","updated_at"],"properties":{"company_id":{"type":"string","pattern":"^[a-z0-9][a-z0-9-]{0,62}$","description":"Slug. The tenant key everywhere; never a display name."},"name":{"type":"string","maxLength":120},"tagline":{"type":["string","null"],"maxLength":280},"card_version":{"type":"integer","minimum":0,"description":"0 means signed up but no card yet; nothing may ground on 0."},"card_hash":{"type":["string","null"],"pattern":"^[0-9a-f]{64}$","description":"Canonical card hash (bare hex), recomputed by the reader, never trusted from cache."},"acting_hash":{"type":["string","null"],"pattern":"^[0-9a-f]{64}$","description":"Acting-layer hash: the identity projection a runtime mixes into its fingerprint."},"status":{"enum":["provisioned","onboarded","suspended"],"type":"string"},"channels":{"type":"array","items":{"enum":["messaging","phone","video","transaction"]}},"locale":{"type":["string","null"],"maxLength":35},"timezone":{"type":["string","null"],"maxLength":64},"updated_at":{"format":"date-time","type":"string"},"dna_source":{"enum":["extracted","owner-edited","onboarding"],"type":"string","description":"Where the current card came from, for provenance display."}}}
+{
+  "$id": "https://helixmain.ai/contracts/openbot-company.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OpenBotCompanyView",
+  "description": "What OpenBot reads about ONE company. Identity and public facts only: no margins, no internal policy, no owner/staff contact details. Anything a customer-facing agent must not say is absent here by construction, not filtered at the edge.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "company_id",
+    "name",
+    "card_version",
+    "card_hash",
+    "acting_hash",
+    "status",
+    "channels",
+    "updated_at"
+  ],
+  "properties": {
+    "version": {
+      "const": 1,
+      "type": "integer",
+      "description": "Record version. REQUIRED and readable from the record itself: a consumer that cannot see which shape it is reading is how a shape changes silently underneath it. A reader that meets a version it does not know must refuse the record, not guess."
+    },
+    "company_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+      "description": "Slug. The tenant key everywhere; never a display name."
+    },
+    "name": {
+      "type": "string",
+      "maxLength": 120
+    },
+    "tagline": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 280
+    },
+    "card_version": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "0 means signed up but no card yet; nothing may ground on 0."
+    },
+    "card_hash": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Canonical card hash (bare hex), recomputed by the reader, never trusted from cache."
+    },
+    "acting_hash": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Acting-layer hash: the identity projection a runtime mixes into its fingerprint."
+    },
+    "status": {
+      "enum": [
+        "provisioned",
+        "onboarded",
+        "suspended"
+      ],
+      "type": "string"
+    },
+    "channels": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "messaging",
+          "phone",
+          "video",
+          "transaction"
+        ]
+      }
+    },
+    "locale": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 35
+    },
+    "timezone": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 64
+    },
+    "updated_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "dna_source": {
+      "enum": [
+        "extracted",
+        "owner-edited",
+        "onboarding"
+      ],
+      "type": "string",
+      "description": "Where the current card came from, for provenance display."
+    }
+  }
+}

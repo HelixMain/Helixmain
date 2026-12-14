@@ -1,1 +1,98 @@
-{"$id":"https://helixmain.ai/contracts/openbot-agent-binding.json","$schema":"https://json-schema.org/draft/2020-12/schema","title":"OpenBotAgentBinding","description":"One agent bound to one company: which runtime, which compiled CARD version it is grounded on, and which channels it may answer. The binding is what OpenBot selects in its model/agent picker, so it must name a card hash: an agent bound to a stale card is a real state and is reported, never hidden.","type":"object","additionalProperties":false,"required":["binding_id","company_id","agent_id","runtime","role","card_version","card_hash","channels","status","created_at"],"properties":{"binding_id":{"type":"string","pattern":"^bind_[a-z0-9]{8,}$"},"company_id":{"type":"string","pattern":"^[a-z0-9][a-z0-9-]{0,62}$"},"agent_id":{"type":"string","maxLength":96,"description":"Agent id inside its runtime, e.g. a custom ACP agent id or an OpenBot agent id."},"runtime":{"enum":["openbot","acp-custom","helix-agent","agent-voice","agent-phone"],"type":"string"},"role":{"enum":["front-desk","sales","content","owner-manager"],"type":"string"},"card_version":{"type":"integer","minimum":1},"card_hash":{"pattern":"^[0-9a-f]{64}$","type":"string"},"channels":{"type":"array","minItems":1,"items":{"enum":["messaging","phone","video","transaction"]}},"status":{"enum":["active","paused","stale","revoked"],"type":"string","description":"stale means the bound card_hash is no longer the company head; the binding still exists and must be recompiled, not silently ignored."},"created_at":{"format":"date-time","type":"string"},"updated_at":{"format":"date-time","type":"string"}}}
+{
+  "$id": "https://helixmain.ai/contracts/openbot-agent-binding.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OpenBotAgentBinding",
+  "description": "One agent bound to one company: which runtime, which compiled CARD version it is grounded on, and which channels it may answer. The binding is what OpenBot selects in its model/agent picker, so it must name a card hash: an agent bound to a stale card is a real state and is reported, never hidden.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "binding_id",
+    "company_id",
+    "agent_id",
+    "runtime",
+    "role",
+    "card_version",
+    "card_hash",
+    "channels",
+    "status",
+    "created_at"
+  ],
+  "properties": {
+    "version": {
+      "const": 1,
+      "type": "integer",
+      "description": "Record version. REQUIRED and readable from the record itself: a consumer that cannot see which shape it is reading is how a shape changes silently underneath it. A reader that meets a version it does not know must refuse the record, not guess."
+    },
+    "binding_id": {
+      "type": "string",
+      "pattern": "^bind_[a-z0-9]{8,}$"
+    },
+    "company_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+    },
+    "agent_id": {
+      "type": "string",
+      "maxLength": 96,
+      "description": "Agent id inside its runtime, e.g. a custom ACP agent id or an OpenBot agent id."
+    },
+    "runtime": {
+      "enum": [
+        "openbot",
+        "acp-custom",
+        "helix-agent",
+        "agent-voice",
+        "agent-phone"
+      ],
+      "type": "string"
+    },
+    "role": {
+      "enum": [
+        "front-desk",
+        "sales",
+        "content",
+        "owner-manager"
+      ],
+      "type": "string"
+    },
+    "card_version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "card_hash": {
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "channels": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "enum": [
+          "messaging",
+          "phone",
+          "video",
+          "transaction"
+        ]
+      }
+    },
+    "status": {
+      "enum": [
+        "active",
+        "paused",
+        "stale",
+        "revoked"
+      ],
+      "type": "string",
+      "description": "stale means the bound card_hash is no longer the company head; the binding still exists and must be recompiled, not silently ignored."
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "updated_at": {
+      "format": "date-time",
+      "type": "string"
+    }
+  }
+}
