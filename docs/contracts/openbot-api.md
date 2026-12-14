@@ -8,6 +8,7 @@ does not edit a company's DNA and never holds a provider secret.
 Machine schemas (this repo, `agent-os/contracts/`):
 
 - [openbot-company.json](../agent-os/contracts/openbot-company.json) — one company, public facts only
+- The index of every published contract, with version and consumers: [agent-os/contracts/CONTRACTS.md](../../agent-os/contracts/CONTRACTS.md)
 - [openbot-agent-binding.json](../agent-os/contracts/openbot-agent-binding.json) — one agent bound to one card
 - [openbot-provider-config.json](../agent-os/contracts/openbot-provider-config.json) — provider slots, secret references only
 

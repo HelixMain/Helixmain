@@ -218,6 +218,13 @@ including inside `fallback`, `health` and `memory`.
 refuse the document rather than start. The `memory` role slot configures the
 store's transport; the `memory` block configures the boundary.
 
+**`memory` is document-level by decision.** A `memory` block inside
+`scopes.<aspect>` is refused rather than half-applied, and per-aspect memory scope
+will not be added: scope decides who can see a customer's data, so a per-aspect
+override would turn a tenant-wide guarantee into a per-call judgement. That is worth
+a support ticket to explain, and the cheapest way to avoid one is to never offer the
+switch.
+
 ## Health
 
 The probe contract, so a dashboard and a runtime report the same thing:

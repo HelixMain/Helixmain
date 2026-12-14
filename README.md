@@ -22,7 +22,9 @@ The card covers identity, voice, sound, offer, operations, policy, handoff, know
 - `dna-foundry/compiler/` — TypeScript CARD.md emitter, parser, and verifier
 - `dna-foundry/api/` — API for cards, jobs, and versions
 - `dna-foundry/mcp/` — tools for extraction, compilation, sensing, proposals, and agent identity
-- `agent-os/` — platform contracts and governance
+- `agent-os/` — platform contracts and governance; the published cross-repo
+  contracts, with versions, consumers and amendments, are indexed in
+  [`agent-os/contracts/CONTRACTS.md`](agent-os/contracts/CONTRACTS.md)
 - `spark-gatekeeper/` — approval and execution gates
 - `site/` — public website and generated company pages
 
