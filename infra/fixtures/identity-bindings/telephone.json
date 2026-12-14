@@ -1,12 +1,13 @@
 {
   "acting_hash": "4c1f1c2a9e2a6a37a4f0c0e0e2b8f6c5d1a0b9c8d7e6f5a4b3c2d1e0f9a8b7c6",
+  "card_hash": "7e84bd3651d3b30c927b0cd15c3800d2a86e1f51486c44e7bf992722652bfe3a",
   "card_id": "dna_eco_voice",
   "carrier": {
     "kind": "registry-file",
     "ref": "/etc/helix/telephony/sid_cards/eco.json"
   },
   "door": "telephone",
-  "issued_at": "2026-12-15T09:00:00Z",
+  "issued_at": 1797325200,
   "pubkey": {
     "alg": "ed25519",
     "encoding": "hex",
@@ -14,6 +15,10 @@
   },
   "schema": "helix.agent-identity-binding/1",
   "sid_id": "sid_eco-voice-reception",
-  "signature": "83aeadf31133592475139677f63cc7d9c042a23a65bc818c3a116ff5751d502704e822c2919350e70f7ad853de628cdfd98948ad1186f081cefb6578c1a5a309",
-  "signer_pubkey": "a33d3f5cefa3c3db1cdad04ad19d26780a151b85e4db7fbfca6c635a458772a7"
+  "signature": "887244d99f4927b9f9b25c14eaee53c75f4374b930f99583a0a7d17a7cdc5824d3369cb81e205cd53aad8960e028c83ca064bfe80abf0cde453c908bfde59b08",
+  "signer_pubkey": {
+    "alg": "ed25519",
+    "encoding": "hex",
+    "value": "a33d3f5cefa3c3db1cdad04ad19d26780a151b85e4db7fbfca6c635a458772a7"
+  }
 }

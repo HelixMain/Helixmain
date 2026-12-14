@@ -1,13 +1,14 @@
 {
   "acting_hash": "4c1f1c2a9e2a6a37a4f0c0e0e2b8f6c5d1a0b9c8d7e6f5a4b3c2d1e0f9a8b7c6",
+  "card_hash": "7e84bd3651d3b30c927b0cd15c3800d2a86e1f51486c44e7bf992722652bfe3a",
   "card_id": "dna_eco_voice",
   "carrier": {
     "kind": "nostr-kind0",
     "ref": "kind:0 content.agent_voice_binding"
   },
   "door": "browser",
-  "expires_at": "2027-12-15T09:00:00Z",
-  "issued_at": "2026-12-15T09:00:00Z",
+  "expires_at": 1828861200,
+  "issued_at": 1797325200,
   "pubkey": {
     "alg": "secp256k1-xonly",
     "encoding": "bech32",
@@ -15,6 +16,10 @@
   },
   "schema": "helix.agent-identity-binding/1",
   "sid_id": "sid_eco-voice-reception",
-  "signature": "41c6d01155a344339480b8b940c5642139c2f5aeff85dff0c8d0c93cf38307fb51a9d1dd8ba03fbd9fedf4d1dcd4db2a61bbd10a0926676c29cab6fb6fee9b0b",
-  "signer_pubkey": "a33d3f5cefa3c3db1cdad04ad19d26780a151b85e4db7fbfca6c635a458772a7"
+  "signature": "0294fcb55ab6703e8822be6dda0aa0dacd4dbc8e31149e42981c0e51931022d4e6c44ac27d06539733fd39f1926cb7fe25031aa9c36766a42328bc368578b304",
+  "signer_pubkey": {
+    "alg": "ed25519",
+    "encoding": "hex",
+    "value": "a33d3f5cefa3c3db1cdad04ad19d26780a151b85e4db7fbfca6c635a458772a7"
+  }
 }

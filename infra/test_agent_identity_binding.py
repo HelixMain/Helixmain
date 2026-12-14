@@ -61,7 +61,7 @@ def canonical_body(record: dict) -> bytes:
 
 
 def verify(record: dict) -> bool:
-    raw = bytes.fromhex(record["signer_pubkey"])
+    raw = bytes.fromhex(record["signer_pubkey"]["value"])
     key = Ed25519PublicKey.from_public_bytes(raw)
     try:
         key.verify(bytes.fromhex(record["signature"]), canonical_body(record))
@@ -126,6 +126,27 @@ class SchemaShapeTests(unittest.TestCase):
             self.skipTest("jsonschema not installed")
         bad = load("telephone.json")
         bad["sid_id"] = "sid:eco-voice-reception"  # what the telephony fixture carries today
+        with self.assertRaises(jsonschema.ValidationError):
+            jsonschema.validate(bad, schema())
+
+    def test_signer_pubkey_is_a_key_object_not_a_bare_hex(self):
+        """One shape for every key in the record: a reader must never have to
+        special-case the signer. agent-phone already enforces this (diff D8)."""
+        if not HAVE_JSONSCHEMA:
+            self.skipTest("jsonschema not installed")
+        bad = load("mesh.json")
+        bad["signer_pubkey"] = bad["signer_pubkey"]["value"]
+        with self.assertRaises(jsonschema.ValidationError):
+            jsonschema.validate(bad, schema())
+
+    def test_card_hash_is_optional_but_must_be_bare_hex(self):
+        if not HAVE_JSONSCHEMA:
+            self.skipTest("jsonschema not installed")
+        rec = load("mesh.json")
+        rec.pop("card_hash")
+        jsonschema.validate(rec, schema())
+        bad = load("mesh.json")
+        bad["card_hash"] = "sha256:" + bad["card_hash"]
         with self.assertRaises(jsonschema.ValidationError):
             jsonschema.validate(bad, schema())
 
@@ -197,7 +218,7 @@ class SignatureBytesTests(unittest.TestCase):
         if not HAVE_CRYPTO:
             self.skipTest("cryptography not installed")
         rec = load("mesh.json")
-        rec["signer_pubkey"] = "00" * 32
+        rec["signer_pubkey"] = {"alg": "ed25519", "encoding": "hex", "value": "00" * 32}
         self.assertFalse(verify(rec))
 
 

@@ -32,12 +32,13 @@ publishes or reads must be reducible to these bytes.
 | `schema` | const | `helix.agent-identity-binding/1`. Unknown value → refuse, do not guess. |
 | `sid_id` | string | `^sid_[a-z0-9][a-z0-9-]*$`, at most 96. Underscore form, hyphens inside. |
 | `card_id` | string | `^[A-Za-z0-9][A-Za-z0-9_.-]{2,63}$`. The card id, not the company slug: a slug can be renamed, a card id is what hashes and memory namespaces reference. |
+| `card_hash` | string, optional | `^[0-9a-f]{64}$`. The full canonical card hash. `card_id` names the card, `card_hash` pins its exact bytes. See diff D9: agent-phone currently identifies a card by hash in its `card_id` slot. |
 | `acting_hash` | string | `^[0-9a-f]{64}$`. Bare lowercase hex, **no `sha256:` prefix**. The ACTING hash, not the full card hash: a bookkeeping edit must not invalidate a live binding. |
 | `pubkey` | object | `{alg, encoding, value}`. The runtime key that will act under the binding. `ed25519`+`hex` for mesh and telephone; `secp256k1-xonly`+`bech32` for a Nostr npub. |
 | `door` | enum | `browser` \| `mesh` \| `telephone`. Door-scoped on purpose: a telephone registry entry must not authorise a browser session just because both name the same card. |
-| `issued_at` | string | RFC 3339 UTC. |
-| `expires_at` | string, optional | Absent = valid until the acting hash changes or a newer binding replaces it. Present = refuse after it, no grace. |
-| `signer_pubkey` | string | Ed25519 hex of the **company identity key** that signed this record. Pinned by the verifier, not discovered from the record. |
+| `issued_at` | integer | Unix seconds, UTC. An integer on purpose: `2026-12-15T09:00:00Z`, `+00:00` and fractional seconds are three spellings of one instant, and a signed body must have exactly one. |
+| `expires_at` | integer, optional | Absent = valid until the acting hash changes or a newer binding replaces it. Present = refuse at or after it, no grace. |
+| `signer_pubkey` | object | `{alg: ed25519, encoding: hex, value}`: the **company identity key** that signed this record. The same key shape as `pubkey`, so no reader special-cases the signer. Pinned by the verifier, not discovered from the record. |
 | `signature` | string | Ed25519, 128 hex, over the canonical body below. |
 | `carrier` | object, optional | `{kind, ref}`: where the door publishes it (`nostr-kind0`, `card-genesis`, `registry-file`). Informational, **outside the signature** so a carrier move does not require re-signing an identity. |
 
@@ -61,7 +62,8 @@ Two consequences worth stating, because both are cheap to get wrong:
 - **Key order never leaks into the hash.** A door that re-serialises with its own
   field order still verifies, because step 3 sorts.
 - **Numbers and booleans have one spelling.** There is no float in this record by
-  design; if one is ever added it must be serialised in shortest round-trip form.
+  design; timestamps are integer unix seconds (not RFC 3339 strings) for the same
+  reason, and if a float is ever added it must be shortest round-trip form.
 
 ### Verification order (fail closed at the first failure)
 
@@ -84,7 +86,7 @@ assertions about that company. It is NOT `HELIX_BUNDLE_KEY`.**
 - Name: `HELIX_IDENTITY_KEY`, default path `/etc/helix/identity/<company>.ed25519.key`,
   mode 0600, created once, never printed, and referenced (not copied) from the
   per-company settings file.
-- `signer_pubkey` in the record is that key's public half. A verifier pins it from
+- `signer_pubkey.value` in the record is that key's public half. A verifier pins it from
   the company's provisioning record; it is never read out of the record it is
   validating.
 - When the card declares its own agent key, `signer_pubkey` must be that key, so a
@@ -148,21 +150,25 @@ document from being reused in the other's place, and it costs a string.
 
 ### Telephone door (agent-phone + OMO's registry writer)
 
-Registry file `<tenant>.json`, one array entry per callable agent:
-`{agent_pubkey_hex, sid, card_md}` (`infra/fixtures/telephony/sid_cards/eco.json`).
+Registry file `<tenant>.json`, one array entry per callable agent. Until
+agent-phone `fc5b5c7` it was `{agent_pubkey_hex, sid, card_md}` with the card id
+and hash parsed out of the CARD text. It is now an array of these records, and
+OMO's loader (`infra/voice_pipeline.py`) reads and verifies them.
 
-| Record field | Today | Verdict |
+| Record field | Before `fc5b5c7` | Now |
 | --- | --- | --- |
-| `sid_id` | `sid` as `sid:eco-voice-reception` (colon form) | **normalise** to `sid_eco-voice-reception`; the colon form is refused by the schema and by `session-context.json` |
-| `card_id` | only inside `card_md` frontmatter (`id:`) | **add** as an explicit field; parsing a card to route a call is a point of divergence |
-| `acting_hash` | only inside `card_md` frontmatter (`acting_hash: sha256:<hex>`) | **add** bare hex; strip the prefix, do not copy it |
-| `pubkey` | `agent_pubkey_hex` | present, needs the wrapper (`ed25519`+`hex`) |
-| `door` | absent | **add** (`telephone`) |
-| `issued_at` / `expires_at` | absent | **add** `issued_at`; expiry optional |
-| `signer_pubkey` / `signature` | absent | **add**: the registry is root-owned, but root-owned is not the same as signed, and the three doors should verify one way |
+| `sid_id` | `sid` as `sid:eco-voice-reception` (colon form) | underscore form, per D5 |
+| `card_id` | only inside `card_md` frontmatter | explicit field (`dna_...`), plus `card_hash` for the digest |
+| `acting_hash` | only inside `card_md` frontmatter (`sha256:` prefix) | explicit bare hex |
+| `pubkey` | `agent_pubkey_hex` | `{alg, encoding, value}` |
+| `door` | absent | `telephone` |
+| `issued_at` / `expires_at` | absent | integer unix seconds |
+| `signer_pubkey` / `signature` | absent | present; verified in OMO's loader, because agent-phone validates structure only |
 
-The registry stays a local cache for the PBX: it should embed the signed binding
-per entry (`binding: {...}`) rather than growing a second copy of the fields.
+The production path is unchanged: `/etc/helix/telephony/sid_cards/<tenant>.json`
+(`HELIX_SID_CARDS_DIR` overrides), written by OMO provisioning, one file per
+tenant. The name is kept for existing deployments; `bindings_path()` is the
+alias new code should call.
 
 ## Contract diffs (for Bino to route)
 
@@ -170,11 +176,14 @@ per entry (`binding: {...}`) rather than growing a second copy of the fields.
 | --- | --- | --- | --- |
 | D1 | agent-voice | publish a canonical `record` (the signed body plus `signature`) in `content.agent_voice_binding`, adding `sid_id`, `door`, `issued_at`, and the identity-key signature | a kind:0 event signature cannot be re-verified as a record signature; without the record bytes, the browser door is the only door whose binding cannot be checked by the others |
 | D2 | mesh-voice | add `door`, `issued_at`, `pubkey.alg/encoding`, and a signature over the canonical body | a genesis signature attests the genesis, not the (sid, card, acting_hash) triple |
-| D3 | agent-phone + OMO registry writer | registry entry gains explicit `card_id` and bare-hex `acting_hash`, `door`, `issued_at`, and a `binding` block | the PBX currently parses a CARD.md to learn what it is allowed to answer as; that parse is a second implementation of the card format |
+| D3 | ~~agent-phone + OMO registry writer~~ **settled** | registry holds full records; OMO writes and verifies them, path unchanged | done on the OMO side in the port rewrite for `fc5b5c7` |
 | D4 | agent-voice, mesh-voice, agent-phone, OMO | one convention for `acting_hash`: bare hex in records and JSON, `sha256:` only in CARD.md frontmatter, stripped on read | today both spellings exist; a prefix mismatch makes two valid bindings compare unequal |
-| D5 | agent-phone + OMO registry writer | SID ids in underscore form (`sid_eco-voice-reception`), colon form (`sid:...`) accepted only at a compatibility boundary that normalises it | `session-context.json` already requires the underscore form; a colon id fails validation there and would have to be special-cased forever |
+| D5 | ~~agent-phone + OMO registry writer~~ **settled for OMO** | SID ids in underscore form (`sid_eco-voice-reception`); the colon form stays only at a boundary that normalises it | the schema, the fixtures and OMO's loader all use the underscore form now |
 | D6 | all three doors | declare the key algorithm, not just the key string | an npub and a 32-byte hex both look like "a pubkey"; a verifier that guesses the curve reports a valid identity as broken |
 | D7 | agent-voice | invite-token allow-list signs with the company identity key under `helix.invite-token/1` with `purpose` in the body | keeps an invite from being replayable as a binding, and stops a fourth key from appearing |
+| D8 | agent-phone | accept `schema` (the contract's discriminator), or the contract renames it to `type`; also accept `signer_pubkey` as `{alg, encoding, value}` | `AgentBinding.from_record` refuses `schema`, so OMO drops it at the boundary. Dropping a field changes the canonical body, so a record that arrives stripped can no longer verify its own signature. OMO verifies on the original bytes before adapting; any other door that receives an adapted record cannot |
+| D9 | agent-phone | accept `card_id` as the card id and `card_hash` as the digest | its loader requires `card_id` to be `^[0-9a-f]{64}$`, so OMO must put the HASH in that slot and keep the real id out. Every call record then reports a hash where the contract promises an id |
+| D10 | ~~agent-phone~~ **settled** | timestamps are integer unix seconds | matches the canonical-body rule: one spelling of an instant. Contract updated from RFC 3339 strings, which allowed three |
 
 Not verified here, because OMO does not read the other repositories: the exact
 JSON paths inside `content.agent_voice_binding`, whether the mesh genesis carries
@@ -189,13 +198,14 @@ tables above follow the shapes Bino described.
 - `infra/fixtures/identity-bindings/{browser,mesh,telephone}.json`: one **signed**
   example per door. All three carry the same `(sid_id, card_id, acting_hash)`
   triple, which is the point.
-- `infra/test_agent_identity_binding.py`, 15 tests: schema validity, one valid
+- `infra/test_agent_identity_binding.py`, 17 tests: schema validity, one valid
   example per door, the three doors agreeing on the triple, missing field, extra
   field, prefixed `acting_hash`, colon-form SID, unknown door, npub labelled
   ed25519, canonical body key-order independence, canonical body excluding
   `signature` and `carrier`, every fixture signature verifying, tampering any
-  signed field breaking it, a carrier move not breaking it, and a foreign
-  `signer_pubkey` failing.
+  signed field breaking it, a carrier move not breaking it, a foreign
+  `signer_pubkey` failing, `signer_pubkey` refusing a bare hex, and `card_hash`
+  optional but bare hex.
 
 The fixture key is derived from a published seed phrase (in this file's history
 and in the fixtures' test), so the examples are reproducible and carry no secret:
@@ -209,7 +219,7 @@ Run them where JSON Schema and Ed25519 are available:
 
 ```bash
 .venv-contracts/bin/python -m pytest infra/test_agent_identity_binding.py -q
-# 15 passed
+# 17 passed
 python3 -m unittest infra.test_agent_identity_binding
 # OK (skipped=8) — shape and bytes skip without jsonschema/cryptography
 ```

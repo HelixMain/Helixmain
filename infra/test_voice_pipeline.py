@@ -17,6 +17,7 @@ FIXTURES = ROOT / "infra" / "fixtures" / "telephony"
 DID_MAP = FIXTURES / "did_routes.json"
 SID_CARDS = FIXTURES / "sid_cards" / "eco.json"
 
+CARD_HASH = "7e84bd3651d3b30c927b0cd15c3800d2a86e1f51486c44e7bf992722652bfe3a"
 MAPPED_DID = "+15550100100"
 UNMAPPED_DID = "+15550109999"
 
@@ -94,8 +95,8 @@ class VoicePipelineUnitTests(unittest.TestCase):
             session_id = ""
             did = "+15550100100"
             agent_pubkey_hex = "aa" * 32
-            sid = "sid:eco"
-            card_id = "sha256:" + "b" * 64
+            sid_id = "sid_eco"
+            card_id = "dna_eco"
 
         with self.assertRaises(self.mod.PipelineUnavailable):
             pipeline.start_call(Session())
@@ -150,14 +151,20 @@ class InboundRouterIntegrationTests(unittest.TestCase):
         original_end = self.pipeline.end_call
         self.pipeline.end_call = lambda session: (self.ended.append(session.session_id), original_end(session))[1]
         self.router = self.mod.build_router(
-            "eco", pipeline=self.pipeline, did_map=DID_MAP, sid_cards=SID_CARDS
+            "eco", pipeline=self.pipeline, did_map=DID_MAP, bindings=SID_CARDS
         )
 
     def test_mapped_did_is_accepted_and_reaches_the_pipeline(self):
         result = self.mod.accept_call(self.router, MAPPED_DID)
         self.assertTrue(result["accepted"], result)
-        self.assertEqual(result["sid"], "sid:eco-voice-reception")
-        self.assertTrue(result["card_id"].startswith("sha256:"))
+        # Canonical binding form (agent-phone fc5b5c7): underscore SID id and the
+        # acting hash carried so grounding can re-check it.
+        self.assertEqual(result["sid_id"], "sid_eco-voice-reception")
+        self.assertEqual(len(result["acting_hash"]), 64)
+        # CONTRACT DIFF D9: agent-phone's `card_id` slot holds the card HASH
+        # (^[0-9a-f]{64}$), while the contract keeps card_id as the id and puts the
+        # hash in card_hash. Until D9 is settled, this is the hash.
+        self.assertEqual(result["card_id"], CARD_HASH)
         self.assertEqual(len(self.pipeline.live_calls()), 1)
         self.assertEqual(self.started[0].did, MAPPED_DID)
 
