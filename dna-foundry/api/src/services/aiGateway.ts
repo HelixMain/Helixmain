@@ -14,6 +14,7 @@ import { createHash } from "crypto";
 import * as fs from "fs/promises";
 import * as path from "path";
 import { CostEntry, costLog } from "./costLog";
+import { usageLedger, UsageLimitError } from "./usageLedger";
 import { keyForProvider, resolveModel } from "./settings";
 import { selectSlot } from "./providerRegistry";
 import {
@@ -679,6 +680,15 @@ export class AiGateway {
 
     _recordCall(false);
 
+    // Usage-limit gate (services/usageLedger.ts): when this company is over
+    // its configured limit for the llm role, refuse by name BEFORE any
+    // provider call is made. Cache hits above spend nothing and so are
+    // not charged. Unattributed calls (no orgId) cannot be metered per
+    // company and pass, as they did before this ledger existed.
+    if (req.orgId) {
+      usageLedger().checkLimit(req.orgId, "llm");
+    }
+
     // Dispatch call (with fallback)
     let fallbackTriggered = false;
     let tokensIn = 0;
@@ -768,6 +778,25 @@ export class AiGateway {
       "inference",
     );
     costLog.logCost(cost);
+    // Durable per-company cost row (§12): priced from the operator's config
+    // price table, or recorded unknown_price when no price is configured.
+    // A ledger write fault never retroactively fails an answered call; it
+    // is logged by name instead.
+    if (req.orgId) {
+      try {
+        usageLedger().recordCall({
+          companyId: req.orgId,
+          role: "llm",
+          provider: effectiveProvider,
+          model: effectiveModel,
+          operationType: req.operationType,
+          tokensIn,
+          tokensOut,
+        });
+      } catch (e) {
+        console.error(`usage ledger: cost row failed for ${req.orgId}: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
 
     const response: AiResponse = {
       text,

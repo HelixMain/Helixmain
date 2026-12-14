@@ -189,6 +189,7 @@ import { lookupKey, ensureKeys, resetKeyCache, type KeyRecord } from "./services
 import { lookupScoped, mintToken, listTokens, findToken, findTokenTenant, revokeToken, rotateToken, viewOf, ScopedTokenError } from "./services/scopedTokens";
 import { appendAudit, readAudit, noteRefusal, actorFingerprint, AuditTamperedError } from "./services/auditLog";
 import { rateLimiter, type RateDecision } from "./services/rateLimit";
+import { usageLedger, UsageLimitError } from "./services/usageLedger";
 import { mintCallCode, listCallCodes, revokeCallCode, validateCallCode, consumeCallCode, callCodeAttemptAllowed, CallCodeError } from "./services/callCodes";
 import { verifyJson as verifyCallJson } from "./services/session";
 import {
@@ -1029,6 +1030,23 @@ const VALID_ASPECTS = ASPECTS.map((a) => a.key);
 app.get("/settings/:orgId", { preHandler: requireAuth }, async (req) => {
   const { orgId } = req.params as { orgId: string };
   return publicCompanyAi(orgId);
+});
+
+/**
+ * GET /usage/:companyId — the joined §12 read surface: per-role known cost,
+ * configured limit, remaining headroom and counted limit refusals for ONE
+ * company. Tenant-isolated (own company, portfolio company, or operator —
+ * the mayActOnCompany rule); no secret values, no other tenant's rows.
+ * ?period=YYYY-MM selects the month (default: current UTC month).
+ */
+app.get("/usage/:companyId", { preHandler: requireAuth }, async (req, reply) => {
+  const { companyId } = req.params as { companyId: string };
+  const auth = (req as AuthCarrier).auth;
+  if (!mayActOnCompany(auth, companyId))
+    return reply.code(403).send({ ok: false, error: "key does not belong to that company", code: "tenant_mismatch" });
+  const q = req.query as { period?: string };
+  const period = q.period && /^\d{4}-\d{2}$/.test(q.period) ? q.period : undefined;
+  return usageLedger().summary(companyId, period);
 });
 
 app.put("/settings/:orgId", { preHandler: requireAuth }, async (req, reply) => {
@@ -6525,6 +6543,35 @@ async function main() {
 
   await loadSettings();
   await loadAllCompanyAi();
+  // Fail fast on a broken limits config: warming both singletons here means
+  // an invalid rate-limit or usage config refuses BOOT by name instead of
+  // failing open (or 500ing) mid-request later.
+  rateLimiter();
+  usageLedger();
+  // Over-limit provider spend is a named refusal (429), not a generic 500.
+  app.setErrorHandler((err, _req, reply) => {
+    if (err instanceof UsageLimitError) {
+      return reply.code(429).send({
+        ok: false,
+        error: "usage_limit_exceeded",
+        code: err.code,
+        company_id: err.companyId,
+        role: err.role,
+        limit_usd: err.limitUsd,
+        spent_usd_known: err.spentUsd,
+        period: err.period,
+      });
+    }
+    // Everything else keeps Fastify's default shape (statusCode + message):
+    // several deliberate refusals are thrown errors whose message IS the
+    // named reason, and flattening them would silently un-name them.
+    const sc = (err as { statusCode?: number }).statusCode ?? 500;
+    return reply.code(sc).send({
+      statusCode: sc,
+      error: sc >= 500 ? "Internal Server Error" : "Error",
+      message: err instanceof Error ? err.message : String(err),
+    });
+  });
   // Port is config, not code: the live box uses 3101, tests bind an ephemeral
   // port so a test run can never fight the dashboard for the real one.
   const port = Number(process.env.HELIX_PORT || 3101);
