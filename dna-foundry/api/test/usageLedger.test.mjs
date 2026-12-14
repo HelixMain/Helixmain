@@ -162,7 +162,10 @@ test("unit: per-period row bound drops loudly instead of growing forever", () =>
   assert.ok(ledger.recordCall(row) !== null);
   assert.ok(ledger.recordCall(row) !== null);
   assert.equal(ledger.recordCall(row), null);
-  assert.equal(ledger.overflowRows, 1);
+  // the drop is persisted (visible after restart / to the reconcile job),
+  // so the in-memory unpersisted residue stays 0 and the summary counts it
+  assert.equal(ledger.overflowRows, 0);
+  assert.equal(ledger.summary("co-bound").ledger_overflow_rows, 1);
   const lines = readFileSync(join(root, "co-bound", "usage", `${periodNow()}.jsonl`), "utf8").trim().split("\n");
   assert.equal(lines.length, 2);
 });
@@ -228,6 +231,150 @@ test("GET /usage/:companyId: joined per-role cost/limit/remaining/refusals, tena
     assert.equal(past.status, 200);
     assert.deepEqual(past.json.roles, {});
     assert.equal(past.json.refusals.count, 0);
+  } finally {
+    await api.stop();
+  }
+});
+
+// --- §12 item 1+2: joined classes + reconciliation over a fixture month ------
+
+function fixtureAccounts(file, slug) {
+  const period = periodNow();
+  const accounts = [[slug, {
+    companyId: slug, balance: 65, tier: "pro",
+    usageLog: [
+      { id: "u1", timestamp: `${period}-05T10:00:00.000Z`, operationType: "extraction", creditsDeducted: 5, costUsd: 0.05, refunded: false },
+      { id: "u2", timestamp: `${period}-06T10:00:00.000Z`, operationType: "compilation", creditsDeducted: 5, costUsd: 0.05, refunded: true, refundReason: "failed" },
+      { id: "u3", timestamp: `${period}-07T10:00:00.000Z`, operationType: "campaign_prd", creditsDeducted: 30, costUsd: 0.3, refunded: false },
+      { id: "u4", timestamp: `2020-01-07T10:00:00.000Z`, operationType: "extraction", creditsDeducted: 5, costUsd: 0.05, refunded: false },
+    ],
+  }]];
+  writeFileSync(file, JSON.stringify(accounts));
+  return accounts;
+}
+
+test("joined view: customer class read live from metering accounts, refunded named not netted, totals equal source rows", () => {
+  const root = mkdtempSync(join(tmpdir(), "helix-join-"));
+  const accountsFile = join(root, "accounts.json");
+  const prevEnv = process.env.HELIX_ACCOUNTS_PATH;
+  process.env.HELIX_ACCOUNTS_PATH = accountsFile;
+  try {
+    const accounts = fixtureAccounts(accountsFile, "co-fixture");
+    const cfg = loadUsageConfig(usageFile); // deepseek priced 0.2/0.4, llm limit 1e-6 (irrelevant to reads)
+    const ledger = new UsageLedger(cfg, root);
+    ledger.recordCall({ companyId: "co-fixture", role: "llm", provider: "deepseek", model: "deepseek-chat", tokensIn: 100, tokensOut: 50 });
+    ledger.recordCall({ companyId: "co-fixture", role: "llm", provider: "deepseek", model: "deepseek-chat", tokensIn: 200, tokensOut: 100 });
+    ledger.recordCall({ companyId: "co-fixture", role: "llm", provider: "openai", model: "gpt-4o-mini", tokensIn: 10, tokensOut: 5 });
+
+    const s = ledger.summary("co-fixture");
+    assert.deepEqual(s.classes, ["agent", "customer"]);
+    // agent class: summed total equals the sum of its source rows (recomputed here from the raw file)
+    const rawRows = readFileSync(join(root, "co-fixture", "usage", `${periodNow()}.jsonl`), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    const rawSum = rawRows.filter((r) => r.cost_status === "priced").reduce((a, r) => a + r.cost_usd, 0);
+    assert.equal(s.roles.llm.cost_usd_known, Number(rawSum.toFixed(6)));
+    assert.equal(s.roles.llm.calls, rawRows.length);
+    assert.equal(s.roles.llm.unknown_price_calls, 1);
+    assert.equal(s.roles.llm.cost_complete, false);
+    assert.equal(rawRows[2].cost_usd, null); // unpriced stayed null, never coerced
+    // customer class: net/refunded/estimate straight from the metering rows
+    assert.equal(s.customer.source, "metering_accounts");
+    assert.equal(s.customer.tier, "pro");
+    assert.equal(s.customer.entries_in_period, 3);
+    assert.equal(s.customer.credits_deducted_net, 35);
+    assert.equal(s.customer.credits_refunded, 5);
+    assert.equal(s.customer.estimated_cost_usd_metering, 0.35);
+    assert.deepEqual(s.customer.operations.extraction, { calls: 1, credits_net: 5 });
+    assert.ok(accounts[0][1].usageLog.length === 4);
+    // unknown company: named unavailable, never a fake zero account
+    assert.match(ledger.summary("co-nobody").customer.unavailable, /no metering account for co-nobody/);
+  } finally {
+    if (prevEnv === undefined) delete process.env.HELIX_ACCOUNTS_PATH;
+    else process.env.HELIX_ACCOUNTS_PATH = prevEnv;
+  }
+});
+
+test("reconciliation: fixture month recomputes clean, is idempotent, and names tamper + overflow", () => {
+  const root = mkdtempSync(join(tmpdir(), "helix-reconcile-"));
+  const accountsFile = join(root, "accounts.json");
+  const prevEnv = process.env.HELIX_ACCOUNTS_PATH;
+  process.env.HELIX_ACCOUNTS_PATH = accountsFile;
+  try {
+    fixtureAccounts(accountsFile, "co-fixture");
+    const cfg = loadUsageConfig(usageFile);
+    const ledger = new UsageLedger(cfg, root);
+    ledger.recordCall({ companyId: "co-fixture", role: "llm", provider: "deepseek", model: "deepseek-chat", tokensIn: 100, tokensOut: 50 });
+    ledger.recordCall({ companyId: "co-fixture", role: "llm", provider: "deepseek", model: "deepseek-chat", tokensIn: 200, tokensOut: 100 });
+    ledger.recordCall({ companyId: "co-fixture", role: "llm", provider: "openai", model: "gpt-4o-mini", tokensIn: 10, tokensOut: 5 });
+
+    const ok = ledger.reconcile("co-fixture");
+    assert.equal(ok.status, "ok", JSON.stringify(ok.mismatches));
+    assert.equal(ok.mismatch_count, 0);
+    assert.equal(ok.rows_checked, 3);
+    assert.equal(ok.unknown_price_calls, 1);
+    assert.equal(ok.overflow_rows, 0);
+    // idempotent on re-run: identical report, no mutation between runs
+    assert.deepEqual(ledger.reconcile("co-fixture"), ok);
+
+    // Tamper: a row appended behind the ledger's back (cache seeded stale).
+    const file = join(root, "co-fixture", "usage", `${periodNow()}.jsonl`);
+    const extra = { ts: new Date().toISOString(), company_id: "co-fixture", role: "llm", provider: "deepseek", model: "deepseek-chat", operation_type: null, tokens_in: 7, tokens_out: 3, cost_usd: 0.0000026, cost_status: "priced", period: periodNow() };
+    writeFileSync(file, readFileSync(file, "utf8") + JSON.stringify(extra) + "\n");
+    const bad = ledger.reconcile("co-fixture");
+    assert.equal(bad.status, "mismatch");
+    assert.equal(bad.rows_checked, 4);
+    const fields = bad.mismatches.map((m) => m.field);
+    assert.ok(fields.includes("roles.llm.calls"), fields.join(","));
+    assert.ok(fields.includes("roles.llm.cost_usd_known"), fields.join(","));
+    const callsMismatch = bad.mismatches.find((m) => m.field === "roles.llm.calls");
+    assert.deepEqual([callsMismatch.expected, callsMismatch.actual], [4, 3]);
+
+    // Overflow: rows dropped at the bound are reported by name, counted.
+    const small = new UsageLedger({ ...structuredClone(DEFAULT_USAGE_CONFIG), max_rows_per_period: 2, prices: cfg.prices }, root);
+    const row = { companyId: "co-overflow", role: "llm", provider: "deepseek", model: "deepseek-chat", tokensIn: 10, tokensOut: 10 };
+    small.recordCall(row);
+    small.recordCall(row);
+    assert.equal(small.recordCall(row), null); // dropped at bound
+    const ov = small.reconcile("co-overflow");
+    assert.equal(ov.rows_checked, 2);
+    assert.equal(ov.overflow_rows, 1);
+    assert.ok(ov.mismatches.some((m) => m.field === "ledger_overflow_rows" && m.expected === 0 && m.actual === 1), JSON.stringify(ov.mismatches));
+    // customer side for co-overflow is named unavailable (no metering account), also counted
+    assert.ok(ov.mismatches.some((m) => m.field === "customer"), JSON.stringify(ov.mismatches));
+  } finally {
+    if (prevEnv === undefined) delete process.env.HELIX_ACCOUNTS_PATH;
+    else process.env.HELIX_ACCOUNTS_PATH = prevEnv;
+  }
+});
+
+test("joined route: customer block on GET /usage, other tenant still 403, account-less tenant named unavailable", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "helix-join-route-"));
+  const file = join(dir, "usage-limits.json");
+  writeFileSync(file, JSON.stringify({ version: 1, prices: {}, limits: { default_monthly_usd: null, roles: { llm: 25 }, companies: {} }, max_rows_per_period: 50000 }));
+  const accountsFile = join(dir, "accounts.json");
+  const api = await startApi({ HELIX_USAGE_FILE: file, HELIX_ACCOUNTS_PATH: accountsFile });
+  try {
+    const a = await companyAt(api.root, api.origin, "Alpha Joined Co");
+    const b = await companyAt(api.root, api.origin, "Beta Joined Co");
+    fixtureAccounts(accountsFile, a.slug);
+    const period = periodNow();
+    const udir = join(api.root, "companies", a.slug, "usage");
+    mkdirSync(udir, { recursive: true });
+    writeFileSync(join(udir, `${period}.jsonl`), JSON.stringify({ ts: new Date().toISOString(), company_id: a.slug, role: "llm", provider: "deepseek", model: "deepseek-chat", operation_type: null, tokens_in: 100, tokens_out: 50, cost_usd: 1.5, cost_status: "priced", period }) + "\n");
+
+    const mine = await a.c.req("GET", `/usage/${a.slug}`, { headers: { "x-api-key": a.keys.owner } });
+    assert.equal(mine.status, 200, JSON.stringify(mine.json));
+    assert.deepEqual(mine.json.classes, ["agent", "customer"]);
+    assert.equal(mine.json.roles.llm.cost_usd_known, 1.5);
+    assert.equal(mine.json.customer.credits_deducted_net, 35);
+    assert.equal(mine.json.customer.credits_refunded, 5);
+
+    const other = await b.c.req("GET", `/usage/${a.slug}`, { headers: { "x-api-key": b.keys.owner } });
+    assert.equal(other.status, 403);
+    assert.equal(other.json.code, "tenant_mismatch");
+
+    const ownEmpty = await b.c.req("GET", `/usage/${b.slug}`, { headers: { "x-api-key": b.keys.owner } });
+    assert.equal(ownEmpty.status, 200);
+    assert.match(ownEmpty.json.customer.unavailable, new RegExp(`no metering account for ${b.slug}`));
   } finally {
     await api.stop();
   }

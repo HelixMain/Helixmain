@@ -70,6 +70,8 @@ export const DEFAULT_USAGE_CONFIG: UsageConfig = {
 };
 
 export const MAX_REFUSAL_ROWS_PER_COMPANY = 10_000;
+/** Persisted overflow (dropped-row) events per company, across processes. */
+export const MAX_OVERFLOW_ROWS_PER_COMPANY = 10_000;
 
 export function usageConfigPath(): string {
   return process.env.HELIX_USAGE_FILE || "/etc/helix/usage-limits.json";
@@ -225,13 +227,49 @@ export interface RoleUsageSummary {
   remaining_usd: number | null;
 }
 
+export interface CustomerAccounting {
+  source: "metering_accounts";
+  tier: string | null;
+  balance_credits: number | null;
+  entries_in_period: number;
+  credits_deducted_net: number;
+  credits_refunded: number;
+  /** Metering's own USD-per-credit estimate over non-refunded entries. An
+   *  estimate from a different book — labelled, never merged into the
+   *  provider-cost totals above. */
+  estimated_cost_usd_metering: number;
+  operations: Record<string, { calls: number; credits_net: number }>;
+}
+
 export interface UsageSummary {
   company_id: string;
   period: string;
+  /** Which accounting classes are joined in this view. "agent" = this
+   *  provider-cost ledger (the record); "customer" = metering credit
+   *  entries read live from the accounts file at request time. */
+  classes: ["agent", "customer"];
   roles: Record<string, RoleUsageSummary>;
   refusals: { count: number; by_code: Record<string, number> };
   ledger_overflow_rows: number;
+  customer: CustomerAccounting | { source: "metering_accounts"; unavailable: string };
   generated_at: string;
+}
+
+export interface ReconcileMismatch {
+  field: string;
+  expected: unknown;
+  actual: unknown;
+}
+
+export interface ReconcileReport {
+  company_id: string;
+  period: string;
+  status: "ok" | "mismatch";
+  mismatch_count: number;
+  mismatches: ReconcileMismatch[];
+  rows_checked: number;
+  unknown_price_calls: number;
+  overflow_rows: number;
 }
 
 function periodOf(d: Date): string {
@@ -244,6 +282,9 @@ export class UsageLedger {
   private readonly nowFn: () => Date;
   private aggregates = new Map<string, Aggregate>(); // `${company}\0${role}\0${period}`
   private seeded = new Set<string>(); // `${company}\0${period}`
+  /** Drops that could NOT be persisted to overflow.jsonl (its own cap, or a
+   *  write fault). Persisted drops are counted from the file; this is only
+   *  the unpersisted residue, added on top in summaries/reconciliation. */
   overflowRows = 0;
 
   constructor(config: UsageConfig, companiesRoot?: string, nowFn: () => Date = () => new Date()) {
@@ -273,6 +314,33 @@ export class UsageLedger {
 
   private refusalsFile(companyId: string): string {
     return path.join(this.companiesRoot, companyId, "usage", "refusals.jsonl");
+  }
+
+  private overflowFile(companyId: string): string {
+    return path.join(this.companiesRoot, companyId, "usage", "overflow.jsonl");
+  }
+
+  /** Persist one dropped-row event so a later process (reconcile job, read
+   *  surface after restart) still sees it. Returns true when persisted. */
+  private persistOverflow(companyId: string, role: string, period: string, reason: string): boolean {
+    try {
+      const file = this.overflowFile(companyId);
+      if (this.readRows(file).length >= MAX_OVERFLOW_ROWS_PER_COMPANY) return false;
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.appendFileSync(file, JSON.stringify({ ts: this.nowFn().toISOString(), company_id: companyId, role, period, code: "ledger_overflow", reason }) + "\n");
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private persistedOverflow(companyId: string, period: string): number {
+    return this.readRows(this.overflowFile(companyId)).filter((r) => String(r.period) === period).length;
+  }
+
+  /** Total dropped rows for a period: persisted events + unpersisted residue. */
+  overflowFor(companyId: string, period: string): number {
+    return this.persistedOverflow(companyId, period) + this.overflowRows;
   }
 
   private readRows(file: string): Record<string, unknown>[] {
@@ -341,7 +409,7 @@ export class UsageLedger {
     const file = this.refusalsFile(companyId);
     const existing = this.readRows(file).length;
     if (existing >= MAX_REFUSAL_ROWS_PER_COMPANY) {
-      this.overflowRows += 1;
+      if (!this.persistOverflow(companyId, role, period, "refusal_row_cap_reached")) this.overflowRows += 1;
       console.error(`usage ledger: refusal row cap reached for ${companyId}; refusal not persisted (code usage_limit_exceeded still thrown)`);
       return;
     }
@@ -388,7 +456,7 @@ export class UsageLedger {
     };
     const agg = this.aggregate(input.companyId, input.role, period);
     if (agg.rows >= this.config.max_rows_per_period) {
-      this.overflowRows += 1;
+      if (!this.persistOverflow(input.companyId, input.role, period, "period_row_bound_reached")) this.overflowRows += 1;
       console.error(
         `usage ledger: period bound (${this.config.max_rows_per_period} rows) reached for ${input.companyId}/${period}; cost row for ${input.provider}/${input.model} NOT persisted`,
       );
@@ -417,6 +485,153 @@ export class UsageLedger {
     if (costUsd !== null) agg.spentUsd += costUsd;
     else agg.unknownPriceCalls += 1;
     return row;
+  }
+
+  private accountsPath(): string {
+    return process.env.HELIX_ACCOUNTS_PATH || "/etc/helix/data/accounts.json";
+  }
+
+  /**
+   * Customer-class accounting for the joined view: the metering credit
+   * account's usageLog entries inside `period`, read LIVE from the
+   * persisted accounts file (Array<[companyId, CreditAccount]>) at request
+   * time. This ledger does not copy or cache metering state — the accounts
+   * file stays metering's record, the usage ledger stays the provider-cost
+   * record, and this view joins them without creating a second truth.
+   * Refunded entries report under credits_refunded, never netted silently
+   * into deductions. Unreadable/missing accounts file = named unavailable,
+   * never a fake zero.
+   */
+  customerAccounting(companyId: string, period: string): UsageSummary["customer"] {
+    const file = this.accountsPath();
+    let data: unknown;
+    try {
+      data = JSON.parse(fs.readFileSync(file, "utf8"));
+    } catch {
+      return { source: "metering_accounts", unavailable: `accounts file ${file} not readable` };
+    }
+    if (!Array.isArray(data))
+      return { source: "metering_accounts", unavailable: `accounts file ${file} is not an account array` };
+    const hit = (data as Array<[string, Record<string, unknown>]>).find(([id]) => id === companyId);
+    if (!hit) return { source: "metering_accounts", unavailable: `no metering account for ${companyId}` };
+    const account = hit[1];
+    const log = Array.isArray(account.usageLog) ? (account.usageLog as Record<string, unknown>[]) : [];
+    let net = 0;
+    let refunded = 0;
+    let est = 0;
+    let entries = 0;
+    const operations: CustomerAccounting["operations"] = {};
+    for (const e of log) {
+      const ts = String(e.timestamp ?? "");
+      if (!ts.startsWith(period)) continue;
+      entries += 1;
+      const credits = Number(e.creditsDeducted ?? 0) || 0;
+      const op = String(e.operationType ?? "unknown");
+      const bucket = (operations[op] ??= { calls: 0, credits_net: 0 });
+      bucket.calls += 1;
+      if (e.refunded) {
+        refunded += credits;
+      } else {
+        net += credits;
+        est += Number(e.costUsd ?? 0) || 0;
+        bucket.credits_net += credits;
+      }
+    }
+    return {
+      source: "metering_accounts",
+      tier: typeof account.tier === "string" ? account.tier : null,
+      balance_credits: typeof account.balance === "number" ? account.balance : null,
+      entries_in_period: entries,
+      credits_deducted_net: net,
+      credits_refunded: refunded,
+      estimated_cost_usd_metering: Number(est.toFixed(6)),
+      operations,
+    };
+  }
+
+  /**
+   * Reconciliation (§12 item 2): recompute the period totals from the RAW
+   * ledger rows (parsed fresh here, not via the aggregate cache) and compare
+   * them against (a) the in-process aggregate cache the limit gate trusts
+   * and (b) an independent re-derivation of the customer block. Every
+   * mismatch is reported by field name with expected vs actual — counted,
+   * never silent. Overflow drops are reported as a named mismatch
+   * (expected 0) so a bounded-away row can never pass unnoticed.
+   * Read-only and idempotent: re-running on unchanged inputs returns the
+   * identical report (no timestamps inside the compared fields).
+   */
+  reconcile(companyId: string, period: string = periodOf(this.nowFn())): ReconcileReport {
+    const mismatches: ReconcileMismatch[] = [];
+    const rows = this.readRows(this.periodFile(companyId, period));
+    const raw = new Map<string, Aggregate>();
+    let unknown = 0;
+    for (const r of rows) {
+      const role = String(r.role ?? "unknown");
+      const a = raw.get(role) ?? { spentUsd: 0, calls: 0, unknownPriceCalls: 0, tokensIn: 0, tokensOut: 0, rows: 0 };
+      a.calls += 1;
+      a.rows += 1;
+      a.tokensIn += Number(r.tokens_in ?? 0) || 0;
+      a.tokensOut += Number(r.tokens_out ?? 0) || 0;
+      if (r.cost_status === "priced" && typeof r.cost_usd === "number") a.spentUsd += r.cost_usd;
+      else { a.unknownPriceCalls += 1; unknown += 1; }
+      raw.set(role, a);
+    }
+    const cmp = (field: string, expected: number, actual: number) => {
+      if (expected !== actual) mismatches.push({ field, expected, actual });
+    };
+    // Seed the cache (as the gate would) then compare cache vs raw per role.
+    for (const role of raw.keys()) this.aggregate(companyId, role, period);
+    const rolesToCheck = new Set<string>([...raw.keys()]);
+    for (const key of this.aggregates.keys()) {
+      const [co, role, per] = key.split("\0");
+      if (co === companyId && per === period) rolesToCheck.add(role);
+    }
+    for (const role of rolesToCheck) {
+      const want = raw.get(role) ?? { spentUsd: 0, calls: 0, unknownPriceCalls: 0, tokensIn: 0, tokensOut: 0, rows: 0 };
+      const got = this.aggregate(companyId, role, period);
+      cmp(`roles.${role}.calls`, want.calls, got.calls);
+      cmp(`roles.${role}.tokens_in`, want.tokensIn, got.tokensIn);
+      cmp(`roles.${role}.tokens_out`, want.tokensOut, got.tokensOut);
+      cmp(`roles.${role}.unknown_price_calls`, want.unknownPriceCalls, got.unknownPriceCalls);
+      cmp(`roles.${role}.cost_usd_known`, Number(want.spentUsd.toFixed(6)), Number(got.spentUsd.toFixed(6)));
+      cmp(`roles.${role}.rows`, want.rows, got.rows);
+    }
+    // Customer block: independent re-derivation from the raw accounts file.
+    const cust = this.customerAccounting(companyId, period);
+    if ("unavailable" in cust) {
+      mismatches.push({ field: "customer", expected: "readable metering account", actual: cust.unavailable });
+    } else {
+      const file = this.accountsPath();
+      try {
+        const data = JSON.parse(fs.readFileSync(file, "utf8")) as Array<[string, Record<string, unknown>]>;
+        const hit = data.find(([id]) => id === companyId);
+        const log = (hit?.[1]?.usageLog as Record<string, unknown>[]) ?? [];
+        let net = 0;
+        let entries = 0;
+        for (const e of log) {
+          if (!String(e.timestamp ?? "").startsWith(period)) continue;
+          entries += 1;
+          if (!e.refunded) net += Number(e.creditsDeducted ?? 0) || 0;
+        }
+        cmp("customer.entries_in_period", entries, cust.entries_in_period);
+        cmp("customer.credits_deducted_net", net, cust.credits_deducted_net);
+      } catch {
+        mismatches.push({ field: "customer", expected: "readable metering account", actual: `accounts file ${file} not readable` });
+      }
+    }
+    const overflowTotal = this.overflowFor(companyId, period);
+    if (overflowTotal > 0)
+      mismatches.push({ field: "ledger_overflow_rows", expected: 0, actual: overflowTotal });
+    return {
+      company_id: companyId,
+      period,
+      status: mismatches.length === 0 ? "ok" : "mismatch",
+      mismatch_count: mismatches.length,
+      mismatches,
+      rows_checked: rows.length,
+      unknown_price_calls: unknown,
+      overflow_rows: overflowTotal,
+    };
   }
 
   /** Durable read model for GET /usage/:companyId — re-reads the files. */
@@ -461,9 +676,11 @@ export class UsageLedger {
     return {
       company_id: companyId,
       period,
+      classes: ["agent", "customer"],
       roles,
       refusals: { count: refusalCount, by_code: byCode },
-      ledger_overflow_rows: this.overflowRows,
+      ledger_overflow_rows: this.overflowFor(companyId, period),
+      customer: this.customerAccounting(companyId, period),
       generated_at: this.nowFn().toISOString(),
     };
   }
