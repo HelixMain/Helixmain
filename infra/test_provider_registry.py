@@ -151,5 +151,73 @@ class ProviderRegistryTests(unittest.TestCase):
         jsonschema.validate(json.loads(DEFAULTS.read_text()), json.loads(SCHEMA.read_text()))
 
 
+ECO_SEED = ROOT / "agent-os" / "contracts" / "provider-registry.eco-seed.json"
+
+
+class EcoSeedTests(unittest.TestCase):
+    """The Eco tenant seed is config only: credential ref, no raw secret, swappable."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        os.environ["HELIX_COMPANIES"] = self.tmp.name
+        os.environ["HELIX_PROVIDER_REGISTRY"] = ""
+        for name in ("OPENROUTER_API_KEY", "LLM_API_KEY", "DEEPSEEK_API_KEY", "DEEPSEEK_KEY"):
+            os.environ.pop(name, None)
+        os.environ["HELIX_SECRETS_FILE"] = ""
+        self.mod = load_module()
+
+    def tearDown(self):
+        for name in ("OPENROUTER_API_KEY", "LLM_API_KEY"):
+            os.environ.pop(name, None)
+        self.tmp.cleanup()
+
+    def _install_seed(self) -> None:
+        tenant_dir = Path(self.tmp.name) / "eco"
+        tenant_dir.mkdir(parents=True)
+        (tenant_dir / "providers.json").write_text(ECO_SEED.read_text())
+
+    def test_seed_is_referenced_in_docs(self):
+        text = ECO_SEED.read_text()
+        self.assertNotIn("sk-", text)
+        doc = json.loads(text)
+        self.assertEqual(doc["providers"]["llm"]["credential_ref"], "env:OPENROUTER_API_KEY")
+
+    def test_seed_swaps_the_brain_by_config_only(self):
+        self._install_seed()
+        llm = self.mod.resolve_role("llm", tenant="eco")
+        self.assertEqual(llm["source"], "tenant")
+        self.assertEqual(llm["base_url"], "https://openrouter.ai/api/v1")
+        self.assertEqual(llm["model"], "deepseek/deepseek-chat:free")
+        # No env var means no key is resolved, and that fails loudly rather than inventing one.
+        with self.assertRaises(self.mod.RegistryError):
+            self.mod.resolve_llm_runtime(tenant="eco")
+        # A fake key proves the route: same code, different provider, no edit.
+        os.environ["OPENROUTER_API_KEY"] = "fake-openrouter-key-for-test"
+        runtime = self.mod.resolve_llm_runtime(tenant="eco")
+        self.assertEqual(runtime["base_url"], "https://openrouter.ai/api/v1")
+        self.assertEqual(runtime["model"], "deepseek/deepseek-chat:free")
+        self.assertEqual(runtime["key"], "fake-openrouter-key-for-test")
+        self.assertNotIn("fake-openrouter-key-for-test", json.dumps(self.mod.public_registry(tenant="eco")))
+
+    def test_seed_keeps_approved_defaults_for_media_and_embeddings(self):
+        self._install_seed()
+        self.assertEqual(self.mod.resolve_role("image", tenant="eco")["model"], "FLUX.2 Klein 4B")
+        self.assertEqual(self.mod.resolve_role("video", tenant="eco")["model"], "Wan 2.2")
+        self.assertEqual(self.mod.resolve_role("jingle", tenant="eco")["model"], "ACE-Step 1.5")
+        self.assertEqual(self.mod.resolve_role("embeddings", tenant="eco")["model"], "BGE-M3")
+        self.assertEqual(self.mod.resolve_role("speech_tts", tenant="eco")["model"], "Kokoro")
+
+    def test_seed_subscriptions_start_empty(self):
+        self._install_seed()
+        self.assertEqual(self.mod.active_subscriptions(tenant="eco"), [])
+
+    def test_seed_matches_schema(self):
+        try:
+            import jsonschema
+        except ImportError:
+            self.skipTest("jsonschema not installed")
+        jsonschema.validate(json.loads(ECO_SEED.read_text()), json.loads(SCHEMA.read_text()))
+
+
 if __name__ == "__main__":
     unittest.main()
