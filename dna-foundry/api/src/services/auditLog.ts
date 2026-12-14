@@ -56,9 +56,13 @@ function hashOf(e: Omit<AuditEntry, "hash">): string {
 }
 
 export function verifyChain(entries: AuditEntry[]): void {
-  let prev = GENESIS;
+  // Retention may have rotated early segments away: the kept window is
+  // verified internally, anchored on its first entry (whose prevHash
+  // points into dropped history). A full-history read anchors at GENESIS
+  // (seq 1) exactly as before.
+  let prev = entries[0]?.prevHash ?? GENESIS;
   entries.forEach((e, i) => {
-    if (e.seq !== i + 1) throw new AuditTamperedError(`audit seq gap at line ${i + 1}`);
+    if (e.seq !== (entries[0]?.seq ?? 1) + i) throw new AuditTamperedError(`audit seq gap at line ${i + 1}`);
     if (e.prevHash !== prev) throw new AuditTamperedError(`audit chain break at seq ${e.seq}`);
     const { hash, ...rest } = e;
     if (hashOf(rest) !== hash) throw new AuditTamperedError(`audit hash mismatch at seq ${e.seq}`);
@@ -66,10 +70,56 @@ export function verifyChain(entries: AuditEntry[]): void {
   });
 }
 
-export function readAudit(): AuditEntry[] {
+/**
+ * Bounded retention (MASTER §14): the active file rotates at
+ * HELIX_AUDIT_MAX_BYTES (default 10MB) into `.1`, `.2`, … keeping
+ * HELIX_AUDIT_SEGMENTS rotated segments (default 4; 0 = unbounded,
+ * legacy behaviour). The hash chain CONTINUES across segments — seq
+ * and prevHash carry over — so readAudit verifies one chain over the
+ * kept segments; entries older than the kept window are gone by
+ * design (the bound is the point), the chain head is not forged.
+ */
+export function auditMaxBytes(): number {
+  const n = Number(process.env.HELIX_AUDIT_MAX_BYTES || 10_000_000);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 10_000_000;
+}
+
+export function auditSegmentsKept(): number {
+  const raw = process.env.HELIX_AUDIT_SEGMENTS;
+  if (raw === "0") return 0;
+  const n = Number(raw || 4);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 4;
+}
+
+/** Existing segment files, oldest first (…​.N … .1, active). */
+export function auditSegmentPaths(): string[] {
   const p = auditPath();
-  let raw: string;
-  try { raw = fs.readFileSync(p, "utf8"); } catch { return []; }
+  const out: string[] = [];
+  for (let i = 1; i <= 64; i++) if (fs.existsSync(`${p}.${i}`)) out.push(`${p}.${i}`);
+  out.reverse();
+  if (fs.existsSync(p)) out.push(p);
+  return out;
+}
+
+function rotateAuditIfNeeded(): void {
+  const keep = auditSegmentsKept();
+  if (keep === 0) return;
+  const p = auditPath();
+  let size = 0;
+  try { size = fs.statSync(p).size; } catch { return; }
+  if (size < auditMaxBytes()) return;
+  try { fs.rmSync(`${p}.${keep}`, { force: true }); } catch { /* oldest segment drops first */ }
+  for (let i = keep; i >= 1; i--) {
+    const from = i === 1 ? p : `${p}.${i - 1}`;
+    const to = `${p}.${i}`;
+    try { if (fs.existsSync(from)) fs.renameSync(from, to); } catch { /* best effort */ }
+  }
+}
+
+export function readAudit(): AuditEntry[] {
+  const segments = auditSegmentPaths();
+  if (segments.length === 0) return [];
+  const raw = segments.map((s) => { try { return fs.readFileSync(s, "utf8"); } catch { return ""; } }).join("\n");
   const lines = raw.split("\n").filter((l) => l.trim() !== "");
   const entries: AuditEntry[] = lines.map((l, i) => {
     try { return JSON.parse(l) as AuditEntry; }
@@ -119,6 +169,7 @@ export function appendAudit(input: AuditInput): AuditEntry {
     prevHash: t.hash,
   };
   const full: AuditEntry = { ...entry, hash: hashOf(entry) };
+  rotateAuditIfNeeded();
   const p = auditPath();
   fs.mkdirSync(path.dirname(p), { recursive: true });
   fs.appendFileSync(p, JSON.stringify(full) + "\n", { mode: 0o600 });

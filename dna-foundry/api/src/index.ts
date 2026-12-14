@@ -111,7 +111,8 @@ import {
 } from "./services/channelGrants";
 import { generateImage, getCompanyImages } from "./services/imageGenerator";
 import { memorySection } from "./services/providerRegistry";
-import { assertEnvironmentBoot } from "./services/environment";
+import { assertEnvironmentBoot, resolveEnvironment } from "./services/environment";
+import { metrics } from "./services/metrics";
 import { loadToolCatalogue, ToolCatalogueError } from "./services/toolCatalogue";
 import {
   runBattleMode,
@@ -261,7 +262,54 @@ import {
   slugifyTitle,
 } from "./services/landings";
 
-const app = Fastify({ logger: true });
+// Observability (§14): structured logs with credential headers redacted
+// at the pino layer (previously `logger: true` logged request headers
+// verbatim — including x-api-key). Correlation: an inbound well-formed
+// x-request-id is honoured, else a fresh UUID; either way it is echoed
+// on the response and bound into every per-request log line with the
+// active environment name. Metrics: route/status/latency/code counters
+// in services/metrics.ts, surfaced operator-only at /admin/metrics.
+const app = Fastify({
+  logger: {
+    redact: [
+      "req.headers.authorization",
+      "req.headers.cookie",
+      "req.headers['x-api-key']",
+      "req.headers['x-approval-token']",
+      "res.headers['set-cookie']",
+    ],
+  },
+  genReqId: (req) => {
+    const inbound = req.headers["x-request-id"];
+    const one = Array.isArray(inbound) ? inbound[0] : inbound;
+    return typeof one === "string" && /^[A-Za-z0-9-]{8,128}$/.test(one) ? one : randomUUID();
+  },
+});
+
+const metricsStart = new WeakMap<object, number>();
+app.addHook("onRequest", async (req, reply) => {
+  metricsStart.set(req, performance.now());
+  reply.header("x-request-id", req.id);
+  try {
+    (req as { log: unknown }).log = app.log.child({ requestId: req.id, environment: resolveEnvironment() });
+  } catch { /* keep the default request logger */ }
+});
+app.addHook("onSend", async (_req, _reply, payload) => {
+  try {
+    const text = typeof payload === "string" ? payload : Buffer.isBuffer(payload) ? payload.toString("utf8") : "";
+    if (text.startsWith("{") && text.length < 16384) {
+      const code = (JSON.parse(text) as { code?: unknown }).code;
+      if (typeof code === "string") metrics.noteCode(code);
+    }
+  } catch { /* metrics never break a response */ }
+  return payload;
+});
+app.addHook("onResponse", async (req, reply) => {
+  const start = metricsStart.get(req);
+  const duration = start === undefined ? 0 : performance.now() - start;
+  const route = (req.routeOptions?.url as string | undefined) ?? "unmatched";
+  metrics.observe(route, reply.statusCode, duration);
+});
 
 // Keep the RAW request body for the one route that needs the true bytes: the
 // Stripe webhook verifies an HMAC over exactly what Stripe signed. Re-serialising
@@ -4447,6 +4495,14 @@ app.get("/admin/health", { preHandler: [requireAuth, requireAdmin] }, async (_re
       neural: cacheStats.size,
     },
   });
+});
+
+// GET /admin/metrics — operator-only aggregate counters (§14): route/
+// status/latency/refusal-code counts. No tenant ids, no values, no
+// secrets; in-process since boot (restart resets — the audit ledger is
+// the durable record). Same gate as /admin/health.
+app.get("/admin/metrics", { preHandler: [requireAuth, requireAdmin] }, async (_req, reply) => {
+  return reply.code(200).send(metrics.snapshot(resolveEnvironment()));
 });
 
 // GET /admin/sessions — all playground sessions across all companies
