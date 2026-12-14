@@ -22,6 +22,8 @@
  *                         agent cannot silently act under a stale hash.
  *   SPARK_POLICY_SEED     context only — never sent; the sidecar owns policy
  *   SPARK_TOOL_ALLOWLIST  context only — surfaced in the tool description
+ *   SPARK_TOOL_CATALOGUE  the tools that EXIST (read by the sidecar). Unset → every
+ *                         tool call is denied as undeclared, never allowed by default.
  *
  * Transport: stdio MCP, newline-delimited JSON-RPC 2.0.
  */

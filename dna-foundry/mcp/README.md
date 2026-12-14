@@ -146,6 +146,14 @@ discovered via `tools/list`. Adding the billing/analytics/crm/dna tools required
 edit to `.mcp.json` or `config.toml` — only a ZeroClaw restart, after which the
 trace reads `MCP server \`helix\` connected — 14 tool(s) available`.
 
+## The published tool list and health
+
+`docs/mcp-tool-inventory.md` is generated from these servers (`tools/list`, not memory)
+and checked by `toolInventory.test.js`, which fails when a server gains or loses a tool
+without the page changing. `python3 infra/tool_health.py` probes each declared tool and
+reports `ok` / `fail` / `skip` with the reason named; `--with-providers` adds model
+health in the same report. Details: `docs/tool-health.md`.
+
 ## Reachability
 
 The API binds `127.0.0.1:3101`, so the MCP server must run where the API is

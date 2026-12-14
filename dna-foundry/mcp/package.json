@@ -9,7 +9,7 @@
     "helix-mcp": "./helix-mcp.js"
   },
   "scripts": {
-    "test": "node --test spark-gate-mcp.test.js helix-mcp.test.js"
+    "test": "node --test spark-gate-mcp.test.js helix-mcp.test.js toolInventory.test.js"
   },
   "license": "MIT"
 }
