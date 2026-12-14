@@ -89,7 +89,7 @@ test("the call page renders only the public projection, never a card field", asy
     });
     assert.equal(promoted.status, 201);
 
-    const page = await co.c.req("GET", `/call/${co.slug}`);
+    const page = await co.c.req("GET", `/call/${co.slug}`, { headers });
     assert.equal(page.status, 200);
     const html = String(page.json ?? "");
     assert.match(html, /Callco Pizza/);
@@ -123,9 +123,9 @@ test("the call page renders only the public projection, never a card field", asy
       body: { approve: true },
     });
     assert.equal(still.status, 201);
-    const good = await co.c.req("GET", `/call/${co.slug}`);
+    const good = await co.c.req("GET", `/call/${co.slug}`, { headers });
     const goodHtml = String(good.json ?? "");
-    assert.match(goodHtml, /This line is not available right now/);
+    assert.match(goodHtml, /Callco Pizza/);
     assert.match(goodHtml, /endTextAssistant/);
     assert.ok(!/statusText\.textContent = 'Error'/.test(goodHtml));
   } finally {
@@ -147,9 +147,11 @@ test("the caller allowance survives a restart and a reconnect", async () => {
     const promoted = await co.c.req("POST", `/companies/${slug}/bundle/promote`, { headers, body: { approve: true } });
     assert.equal(promoted.status, 201);
 
-    const session = await co.c.req("POST", `/call-session/${slug}`);
-    assert.equal(session.status, 200);
+    const authH = { "x-api-key": keys.company };
+    const session = await co.c.req("POST", `/call-session/${slug}`, { headers: authH });
+    assert.equal(session.status, 200, JSON.stringify(session.json));
     const turn = await co.c.req("POST", `/call-message/${slug}`, {
+      headers: authH,
       body: { sessionId: session.json.sessionId, message: "are you open?" },
     });
     assert.equal(turn.status, 200, JSON.stringify(turn.json));
@@ -168,17 +170,20 @@ test("the caller allowance survives a restart and a reconnect", async () => {
   try {
     const c = client(second.origin);
     // Same caller (same address), same company, brand new process.
-    const context = await c.req("POST", `/call-session/${slug}`);
+    const context = await c.req("POST", `/call-session/${slug}`, { headers: { "x-api-key": keys.company } });
     assert.equal(context.status, 429, "the allowance must survive the restart");
     assert.equal(context.json.error, "call_session_cap_reached");
     assert.ok(context.json.spent_usd >= 0.001);
 
-    // A message on the old session id is refused too, and does not reach a model.
-    const turn = await c.req("POST", `/call-message/${slug}`, { body: { message: "hello again" } });
+    // A message with no credential is refused at the gate (401) before any
+    // provider call; with the company credential the durable cap still bites (429).
+    const anon = await c.req("POST", `/call-message/${slug}`, { body: { message: "hello again" } });
+    assert.equal(anon.status, 401);
+    const turn = await c.req("POST", `/call-message/${slug}`, { headers: { "x-api-key": keys.company }, body: { message: "hello again" } });
     assert.equal(turn.status, 429);
 
     // The bundle itself also survived: the page still serves (from disk, verified).
-    const page = await c.req("GET", `/call/${slug}`);
+    const page = await c.req("GET", `/call/${slug}`, { headers: { "x-api-key": keys.company } });
     assert.equal(page.status, 200);
   } finally {
     await second.stop();

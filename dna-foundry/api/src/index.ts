@@ -188,6 +188,8 @@ import { type FastifyRequest, type FastifyReply } from "fastify";
 import { lookupKey, ensureKeys, resetKeyCache, type KeyRecord } from "./services/apiKeys";
 import { lookupScoped, mintToken, listTokens, findToken, findTokenTenant, revokeToken, rotateToken, viewOf, ScopedTokenError } from "./services/scopedTokens";
 import { appendAudit, readAudit, noteRefusal, actorFingerprint, AuditTamperedError } from "./services/auditLog";
+import { mintCallCode, listCallCodes, revokeCallCode, validateCallCode, consumeCallCode, callCodeAttemptAllowed, CallCodeError } from "./services/callCodes";
+import { verifyJson as verifyCallJson } from "./services/session";
 import {
   SESSION_COOKIE,
   CHALLENGE_COOKIE,
@@ -859,6 +861,38 @@ app.get("/security/audit", { preHandler: requireAuth }, async (req, reply) => {
   }
   const limit = Math.min(1000, Math.max(1, Number(q.limit) || 100));
   return { ok: true, chainValid: true, count: visible.length, entries: visible.slice(-limit) };
+});
+
+
+// ── Call access codes (owner-minted, hash-at-rest) ─────────────────────────
+app.post("/call-codes/:companyId", { preHandler: requireAuth }, async (req, reply) => {
+  const auth = (req as AuthCarrier).auth;
+  const companyId = (req.params as { companyId: string }).companyId;
+  if (!auth || !(auth.level === "owner" || auth.level === "operator" || auth.scopes?.includes("call:codes"))) {
+    return reply.code(403).send({ ok: false, error: "minting call codes requires an owner credential", code: "call_codes_admin_required" });
+  }
+  const body = (req.body ?? {}) as { label?: unknown; ttlSeconds?: unknown; maxUses?: unknown };
+  try {
+    const { code, record } = mintCallCode(HELIX_COMPANIES, companyId, body);
+    return reply.code(201).send({ ok: true, code, record: { id: record.id, label: record.label, expiresAt: record.expiresAt, maxUses: record.maxUses } });
+  } catch (e) {
+    if (e instanceof CallCodeError) return reply.code(e.status).send({ ok: false, error: e.message, code: e.code });
+    throw e;
+  }
+});
+app.get("/call-codes/:companyId", { preHandler: requireAuth }, async (req, reply) => {
+  const companyId = (req.params as { companyId: string }).companyId;
+  return { ok: true, tenant: companyId, codes: listCallCodes(HELIX_COMPANIES, companyId) };
+});
+app.post("/call-codes/:companyId/:id/revoke", { preHandler: requireAuth }, async (req, reply) => {
+  const { companyId, id } = req.params as { companyId: string; id: string };
+  const auth = (req as AuthCarrier).auth;
+  if (!auth || !(auth.level === "owner" || auth.level === "operator" || auth.scopes?.includes("call:codes"))) {
+    return reply.code(403).send({ ok: false, error: "revoking call codes requires an owner credential", code: "call_codes_admin_required" });
+  }
+  const rec = revokeCallCode(HELIX_COMPANIES, companyId, id);
+  if (!rec) return reply.code(404).send({ ok: false, error: "no such call code for this company", code: "call_code_not_found" });
+  return { ok: true, id: rec.id, revokedAt: rec.revokedAt };
 });
 
 app.get("/health", async () => ({ ok: true, service: "dna-foundry" }));
@@ -6055,6 +6089,80 @@ function buildUnavailablePageHtml(companyId: string, reason: string): string {
 </html>`;
 }
 
+
+// ── Call access gate (owner decision 2026-12-14: NO anonymous use) ─────────
+// A caller needs (a) an authenticated company/owner credential for THIS
+// company (api key, scoped token, or passkey session cookie), or (b) a valid
+// per-company call code (helix.invite-token/1, see services/callCodes.ts),
+// or (c) the short-lived helix_call cookie minted when a code was redeemed
+// for a session. Refusal happens BEFORE any prompt is built or provider is
+// called, and names the code, never a value.
+const CALL_COOKIE = "helix_call";
+function callCookieFor(companyId: string): string {
+  return signJson({ company: companyId, purpose: "call-access", exp: Date.now() + 2 * 3600 * 1000 } as unknown as Record<string, unknown>);
+}
+function hasCallCookie(req: FastifyRequest, companyId: string): boolean {
+  const tok = parseCookies(req.headers.cookie)[CALL_COOKIE];
+  const v = verifyCallJson<{ company: string; purpose: string; exp: number }>(tok) as { company: string; purpose: string; exp: number } | null;
+  return Boolean(v && v.company === companyId && v.purpose === "call-access");
+}
+function callAccessByCredential(req: FastifyRequest, companyId: string): string | null {
+  const presented = req.headers["x-api-key"];
+  const scoped = lookupScoped(presented);
+  if (scoped.record && scoped.reason === "ok") {
+    if (scoped.record.tenant !== companyId) throw new CallCodeError("tenant_mismatch", "credential does not belong to that company", 403);
+    return "scoped-token";
+  }
+  const rec = lookupKey(presented);
+  if (rec) {
+    if (rec.level === "operator") return "operator";
+    if (rec.companyId !== companyId) throw new CallCodeError("tenant_mismatch", "credential does not belong to that company", 403);
+    return "api-key";
+  }
+  const sess = readSession(parseCookies(req.headers.cookie)[SESSION_COOKIE]);
+  if (sess && (sess.company === companyId || (accountOwning(sess.company)?.owned ?? []).includes(companyId))) return "session";
+  return null;
+}
+function presentedCallCode(req: FastifyRequest, bodyCode?: unknown): string | undefined {
+  const h = req.headers["x-call-code"];
+  if (typeof h === "string" && h) return h;
+  if (typeof bodyCode === "string" && bodyCode) return bodyCode;
+  const q = (req.query as { code?: unknown })?.code;
+  return typeof q === "string" && q ? q : undefined;
+}
+function callerIp(req: FastifyRequest): string {
+  return (req.headers["x-real-ip"] as string) || req.ip || "unknown";
+}
+/** Returns access kind or throws CallCodeError (401 missing / 403 invalid / 429 rate). */
+function requireCallAccess(req: FastifyRequest, companyId: string, opts: { consume?: boolean; bodyCode?: unknown } = {}): string {
+  const byCred = callAccessByCredential(req, companyId);
+  if (byCred) return byCred;
+  if (!opts.consume && hasCallCookie(req, companyId)) return "call-cookie"; // a redeemed-code cookie may view/message, but minting a NEW session always spends a credential/code use
+  const code = presentedCallCode(req, opts.bodyCode);
+  if (!code) throw new CallCodeError("call_code_missing", "sign-in or a call access code is required", 401);
+  if (!callCodeAttemptAllowed(callerIp(req))) throw new CallCodeError("call_code_rate_limited", "too many access code attempts from this address", 429);
+  if (opts.consume) consumeCallCode(HELIX_COMPANIES, companyId, code); else validateCallCode(HELIX_COMPANIES, companyId, code);
+  return opts.consume ? "call-code" : "call-code-valid";
+}
+function buildCallGatePageHtml(companyId: string): string {
+  const esc = (v: string) => v.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c] as string));
+  return `<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>Call access</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b0d12;color:#e8eaf0;font:16px/1.6 system-ui,sans-serif;padding:24px}main{max-width:26rem;text-align:center}input,button{font:inherit;padding:.6rem .8rem;border-radius:.5rem}input{width:100%;box-sizing:border-box;margin:.6rem 0}button{cursor:pointer}</style></head>
+<body><main><h1>This call line needs an access code</h1>
+<p>Enter the code the business gave you, or sign in with your account.</p>
+<form id="gate"><input id="code" type="password" autocomplete="off" placeholder="Access code" aria-label="Access code"><button type="submit">Join call</button></form>
+<p><a href="/auth/login/options" style="color:#4a9eff">Sign in</a></p><p id="err" role="alert"></p></main>
+<script>
+document.getElementById('gate').addEventListener('submit', async function (e) {
+  e.preventDefault();
+  var code = document.getElementById('code').value;
+  var r = await fetch('/api/call-session/${esc(companyId)}', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-call-code': code }, body: JSON.stringify({ code: code }) });
+  if (r.ok) { window.location = '/api/call/${esc(companyId)}'; }
+  else { document.getElementById('err').textContent = 'That code did not work. Please check it and try again.'; }
+});
+</script></body></html>`;
+}
+
 // GET /call/:companyId — public animated voice agent call page (NO auth)
 app.get("/call/:companyId", async (req, reply) => {
   const { companyId } = req.params as { companyId: string };
@@ -6108,6 +6216,10 @@ app.get("/call/:companyId", async (req, reply) => {
     relays: await readVoiceRelays(companyId),
   };
 
+  try { requireCallAccess(req, companyId); }
+  catch {
+    return reply.code(200).header("Content-Type", "text/html; charset=utf-8").send(buildCallGatePageHtml(companyId));
+  }
   const html = buildCallPageHtml({
     companyId,
     companyName,
@@ -6141,6 +6253,13 @@ const CALL_TURN_COST_FALLBACK_USD = 0.002;
 app.post("/call-session/:companyId", async (req, reply) => {
   const { companyId } = req.params as { companyId: string };
   if (!companyId) return reply.code(400).send({ ok: false, error: "companyId required" });
+  const body0 = (req.body ?? {}) as { code?: unknown };
+  let accessVia = "";
+  try { accessVia = requireCallAccess(req, companyId, { consume: true, bodyCode: body0.code }); }
+  catch (e) {
+    if (e instanceof CallCodeError) return reply.code(e.status).send({ ok: false, error: e.message, code: e.code, field: "x-call-code" });
+    throw e;
+  }
 
   const key = callerKey(req);
   const budget = countSession(HELIX_COMPANIES, companyId, key);
@@ -6161,6 +6280,7 @@ app.post("/call-session/:companyId", async (req, reply) => {
   const now = Date.now();
   writeCallSession(HELIX_COMPANIES, {
     sessionId,
+    accessVia,
     companyId,
     history: [],
     createdAt: now,
@@ -6170,7 +6290,7 @@ app.post("/call-session/:companyId", async (req, reply) => {
   });
   pruneCallSessions(HELIX_COMPANIES, companyId);
 
-  return reply.code(200).send({ ok: true, sessionId });
+  return reply.code(200).header("Set-Cookie", setCookie(CALL_COOKIE, callCookieFor(companyId), 2 * 3600)).send({ ok: true, sessionId, access: accessVia });
 });
 
 app.post("/call-message/:companyId", async (req, reply) => {
@@ -6189,6 +6309,12 @@ app.post("/call-message/:companyId", async (req, reply) => {
   const key = callerKey(req);
   const sessionId = body.sessionId;
   const session = sessionId ? readCallSession(HELIX_COMPANIES, companyId, sessionId) : undefined;
+  {
+    let allowedMsg = false;
+    try { requireCallAccess(req, companyId, { bodyCode: (body as { code?: unknown }).code }); allowedMsg = true; } catch { allowedMsg = false; }
+    if (!allowedMsg && session && ((session as unknown as { accessVia?: string }).accessVia || hasCallCookie(req, companyId))) allowedMsg = true;
+    if (!allowedMsg) return reply.code(401).send({ ok: false, error: "sign-in or a call access code is required", code: "call_code_missing", field: "x-call-code" });
+  }
   const history = session?.history ?? [];
 
   // Spend cap: checked BEFORE the provider call, on the DURABLE caller budget, so

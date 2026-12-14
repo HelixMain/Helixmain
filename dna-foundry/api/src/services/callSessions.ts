@@ -29,6 +29,8 @@ export interface CallSession {
   updatedAt: number;
   spentUsd: number;
   turns: number;
+  /** How this session was authorized: api-key | session | call-code | ... */
+  accessVia?: string;
 }
 
 export interface CallBudget {

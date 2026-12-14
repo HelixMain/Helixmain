@@ -223,7 +223,7 @@ test("a tampered bundle stops the customer prompt (fail closed)", async () => {
   assert.equal(listed.json.verified, false);
   assert.match(String(listed.json.reason), /hash does not match/);
 
-  const session = await c.req("POST", `/call-session/${company}`);
+  const session = await c.req("POST", `/call-session/${company}`, { headers: companyHeaders });
   assert.equal(session.status, 200);
   const turn = await c.req("POST", `/call-message/${company}`, {
     body: { sessionId: session.json.sessionId, message: "what are your hours?" },
@@ -259,8 +259,11 @@ test("demotion is instant, leaves a receipt, and is idempotent-safe", async () =
   const after = await c.req("GET", `/companies/${company}/bundle`, { headers: companyHeaders });
   assert.equal(after.status, 404);
 
+  const sess2 = await c.req("POST", `/call-session/${company}`, { headers: companyHeaders });
+  assert.equal(sess2.status, 200);
   const turn = await c.req("POST", `/call-message/${company}`, {
-    body: { message: "hello" },
+    headers: companyHeaders,
+    body: { sessionId: sess2.json.sessionId, message: "hello" },
   });
   assert.equal(turn.status, 503, "no bundle means no customer answer");
   assert.match(turn.json.error, /no public bundle/);
@@ -343,14 +346,18 @@ test("the call page is spend-capped per caller, not per session", async () => {
     });
     assert.equal(promoted.status, 201, JSON.stringify(promoted.json));
 
-    const session = await c.req("POST", `/call-session/${slug}`);
+    const authH = { "x-api-key": k.company };
+    const session = await c.req("POST", `/call-session/${slug}`, { headers: authH });
+    assert.equal(session.status, 200, JSON.stringify(session.json));
     const id = session.json.sessionId;
     const first = await c.req("POST", `/call-message/${slug}`, {
+      headers: authH,
       body: { sessionId: id, message: "are you open friday?" },
     });
     assert.equal(first.status, 200, JSON.stringify(first.json));
 
     const second = await c.req("POST", `/call-message/${slug}`, {
+      headers: authH,
       body: { sessionId: id, message: "and saturday?" },
     });
     assert.equal(second.status, 429, "the cap must stop the session");
@@ -360,7 +367,7 @@ test("the call page is spend-capped per caller, not per session", async () => {
 
     // A NEW session must NOT buy a fresh allowance: minting a session is free, so
     // per-session accounting was one reconnect away from no cap at all.
-    const other = await c.req("POST", `/call-session/${slug}`);
+    const other = await c.req("POST", `/call-session/${slug}`, { headers: authH });
     assert.equal(other.status, 429, "reconnecting must not mint a fresh budget");
     assert.equal(other.json.error, "call_session_cap_reached");
 
