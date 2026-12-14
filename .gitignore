@@ -51,3 +51,4 @@ dna-foundry/api/test/out/
 
 # MCP execution ledger (runtime, one JSON line per call)
 dna-foundry/mcp/data/
+.omo-deploy-state.json
