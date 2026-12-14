@@ -2,6 +2,8 @@ import { useState } from 'react'
 import { useCard } from './CardContext'
 import { api } from '../../api'
 import { Icon } from '../../components/Icon'
+import { SaveErrorNotice } from '../../components/SaveErrorNotice'
+import { describeSaveFailure, type SaveFailure } from '../../lib/saveFailure'
 
 // ---------------------------------------------------------------------------
 // Provenance
@@ -56,12 +58,17 @@ function FieldRow({ card, fieldKey, label, value, onSaved }: {
   const [editing, setEditing] = useState(false)
   const [val, setVal] = useState(value)
   const [saving, setSaving] = useState(false)
+  const [failure, setFailure] = useState<SaveFailure | null>(null)
 
   const section = fieldKey.split('.')[0]
   const field = fieldKey.split('.').slice(1).join('.')
 
+  /** A save is two requests (propose, then confirm). Either can fail, and neither
+   *  failing is allowed to look like success: the row stays in edit mode with the
+   *  typed value and a notice that says what did not happen. */
   async function save(confirmKey?: string) {
     setSaving(true)
+    setFailure(null)
     try {
       const patch = confirmKey
         ? {}                                             // confirm only: no value change
@@ -70,7 +77,9 @@ function FieldRow({ card, fieldKey, label, value, onSaved }: {
       setEditing(false)
       onSaved()
     } catch (e) {
-      console.warn('[CardTab] save failed:', e)
+      setFailure(describeSaveFailure(e, `“${label}”`))
+      // The row keeps its typed value and open editor, so retrying is one click and
+      // nothing on screen pretends the card now holds something it does not.
     } finally {
       setSaving(false)
     }
@@ -82,6 +91,13 @@ function FieldRow({ card, fieldKey, label, value, onSaved }: {
 
   return (
     <div style={{ padding: '.5rem 0', borderBottom: '1px solid var(--line)' }}>
+      {failure && (
+        <SaveErrorNotice
+          message={failure.message}
+          hint={failure.hint}
+          onDismiss={() => setFailure(null)}
+        />
+      )}
       <div style={{ display: 'flex', alignItems: 'center', gap: '.5rem', marginBottom: '.25rem' }}>
         <span className="sub" style={{ fontSize: '.74rem', textTransform: 'uppercase', letterSpacing: '.05em' }}>{label}</span>
         <ProvBadge card={card} fieldKey={fieldKey} />

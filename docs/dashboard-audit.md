@@ -17,12 +17,12 @@ Route inventory for the API side: 124 routes; 96 `requireAuth`, 4 owner, 3 admin
 | # | Module | Dashboard surface | Real API? | Persistent? | Authz | Verdict |
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 | Home | `DashboardPage` | yes | n/a (reads) | auth + admin | PRESENT |
-| 2 | Company DNA | `CardLayout`, `CardTab`, `OverviewTab`, `OnboardPage` | yes | yes (card.json, proposals, revisions) | auth + owner | PARTIAL |
+| 2 | Company DNA | `CardLayout`, `CardTab`, `OverviewTab`, `OnboardPage` | yes | yes (card.json, proposals, revisions) | auth + owner | PRESENT |
 | 3 | SID identity | none | — | — | — | ABSENT |
 | 4 | Agent workspace | `PlaygroundPage`, `GreetingPage`, `AiTab` | yes | partial (sessions in memory) | auth | PARTIAL |
 | 5 | Communications | none (only PRD channel lists) | — | — | — | ABSENT |
 | 6 | Avatar / media | none | — | — | — | ABSENT |
-| 7 | AI model center | `SettingsPage`, `AiTab` | yes | yes (settings file, 0600) | auth | PARTIAL |
+| 7 | AI model center | `SettingsPage`, `AiTab` | yes | yes (settings file, 0600, references only) | auth | PARTIAL |
 | 8 | Integration marketplace | none | — | — | — | ABSENT |
 | 9 | Memory / knowledge | none | — | — | — | ABSENT |
 | 10 | Tools / skills | none | — | — | — | ABSENT |
@@ -50,7 +50,7 @@ counted present without a screen that calls it.
 - Note: `api.status`/`api.uptime` in the page are fields of the admin health
   payload, not separate endpoints.
 
-### 2. Company DNA — PARTIAL
+### 2. Company DNA — PRESENT
 
 - Calls: `POST /extract` (replace flag), `POST /compile`, `GET /cards/:id`,
   `PATCH /cards/:id` → `POST /cards/:id/proposals/:pid/confirm`,
@@ -60,11 +60,16 @@ counted present without a screen that calls it.
   changelog hash-chained; revisions + receipts (this session's work) captured on
   extract and on owner-confirmed edits.
 - Authz: reads `requireAuth`, all mutations `requireOwner`.
-- Errors: `CardTab.tsx:72` catches a failed save and only
-  `console.warn('[CardTab] save failed')` — the owner sees nothing while the
-  edit was not applied. Everything else surfaces a notice.
-- Verdict reason: the edit path is real and versioned, but one silent failure
-  path means the UI can lie about a save.
+- Errors: every card save now goes through
+  `dashboard/src/lib/saveFailure.ts` → `SaveErrorNotice`. A refused save renders
+  `role="alert"` on the row, keeps the editor open with the typed value, and says
+  what did not happen with the server's own reason; a 401/403 says nothing was
+  changed, a 409 says the card moved and to reload, and a request that never arrived
+  says exactly that instead of guessing "not saved". The server side is pinned by
+  `dna-foundry/api/test/cardSaveRefusal.test.mjs` (400/403/404/409, and a second
+  confirm of an applied proposal is 409 rather than a silent 200).
+- Verdict reason (updated 2026-12-15): the silent failure path is gone, and it is
+  gone with tests rather than a promise, so module 2 meets all four criteria.
 
 ### 3. SID identity — ABSENT
 
