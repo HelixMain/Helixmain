@@ -20,6 +20,22 @@ every agent at it.
 Providers are reached through their OpenAI-compatible endpoints, so one
 `kind = "openai-compatible"` block covers all of them. Anthropic is the one
 exception (its API is not OpenAI-shaped) and is reported rather than faked.
+
+CREDENTIALS. settings.json holds a REFERENCE (`env:`, `file:`, `vault:`, `kms:`); this
+script resolves it and writes the value into one `api_key = "…"` line, because the
+agent runtime's config format has no reference syntax. That makes
+`/etc/zeroclaw/config.toml` the single place on the host where a provider key exists as
+a literal, so it is written 0600 and its generated block says so. Two rules that are
+tests, not intentions:
+
+  - a reference that cannot be resolved is a REFUSAL, never an empty `api_key = ""`
+    (an agent with an empty key fails every turn with a provider 401, which reads
+    like "the provider is down");
+  - this script never prints a key, in any input or error path.
+
+A literal left in a `keys` map is refused here as well: it is the file the migration is
+supposed to have emptied, and reading it would let a half-migrated host keep working
+until the file is copied somewhere.
 """
 from __future__ import annotations
 
@@ -67,10 +83,149 @@ def read_settings() -> dict:
         die(f"{SETTINGS} is not valid JSON: {e}")
 
 
-def resolve(settings: dict) -> tuple[str, str, str]:
+REF_KINDS = ("env", "file", "vault", "kms")
+ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
+
+
+def parse_ref(ref: str, field: str) -> tuple[str, str]:
+    """Parse one credential reference. Same grammar as services/credentials.ts.
+
+    Deliberately duplicated rather than shelling out to node: this script runs from a
+    systemd unit and from the API, and a Python parser that reads the same four
+    schemes is smaller than a dependency. The parity test lives in
+    infra/test_sync_agent_provider.py, and it exercises this function directly — the
+    earlier version of that test only checked the scheme list, which is why a looser
+    Python grammar could pass while the TypeScript one refused the same string.
+
+    The structural rules matter as much as the scheme:
+      - `env:` must be UPPER_SNAKE, because a lower-case name is almost always a
+        provider name typed into the wrong field;
+      - `file:` must be absolute and must not walk up with `..`. A relative or
+        walk-up path resolves fine here and then writes an unrelated file's contents
+        into the agent config as `api_key`, which is the worst possible outcome of a
+        convenience fallback;
+      - `vault:` must name a field (`item#field`), since an item without one is not a
+        credential.
+    """
+    if not isinstance(ref, str) or not ref.strip():
+        die(f"{field} must be a credential reference "
+            f"(env:NAME, file:/abs/path[#dotted.path], vault:item#field, kms:key-id)")
+    kind, sep, rest = ref.strip().partition(":")
+    if not sep or kind not in REF_KINDS or not rest:
+        die(f"{field} is not a credential reference (env:/file:/vault:/kms:) — "
+            f"a literal key is refused; run infra/migrate-settings-keys.py")
+    if kind == "env":
+        if not ENV_NAME.match(rest):
+            die(f"{field} env reference must name an UPPER_SNAKE variable "
+                f"(e.g. OPENAI_API_KEY)")
+    elif kind == "file":
+        path, _, pointer = rest.partition("#")
+        if not path.startswith("/"):
+            die(f"{field} file reference must be an absolute path")
+        if ".." in path:
+            die(f"{field} file reference must not walk up with ..")
+    else:
+        target, _, fragment = rest.partition("#")
+        if not target.strip():
+            die(f"{field} {kind} reference is missing its target")
+        if kind == "vault" and not fragment:
+            die(f"{field} vault reference must name a field: vault:item#field")
+    return kind, rest
+
+
+def resolve_ref(ref: str, field: str) -> str:
+    """Resolve one reference. Refusals name the field and never echo a value."""
+    kind, rest = parse_ref(ref, field)
+    if kind == "env":
+        value = os.environ.get(rest, "")
+        if not value:
+            die(f"{field} names {rest}, which is not set")
+        return value
+    if kind == "file":
+        path, _, pointer = rest.partition("#")
+        try:
+            raw = open(path).read()
+        except OSError:
+            die(f"{field} cannot read {path}")
+        if not pointer:
+            value = raw.strip()
+            if not value:
+                die(f"{field}: {path} is empty")
+            return value
+        try:
+            node: object = json.loads(raw)
+        except json.JSONDecodeError:
+            die(f"{field}: {path} is not JSON, so {pointer} cannot be read")
+        for part in pointer.split("."):
+            if not isinstance(node, dict) or part not in node:
+                die(f"{field}: {path} has no {pointer}")
+            node = node[part]
+        if not isinstance(node, str) or not node:
+            die(f"{field}: {path} has no string at {pointer}")
+        return node
+    die(f"{field} is a {kind} reference and this host has no {kind} adapter, so the "
+        f"agents are left unchanged rather than pointed at an empty credential")
+
+
+def seeded(settings: dict) -> tuple[str, str]:
     provider = settings.get("provider") or "deepseek"
     model = settings.get("model") or ""
-    key = (settings.get("keys") or {}).get(provider) or ""
+    return provider, model
+
+
+def legacy_literals(doc: dict) -> list[str]:
+    """Providers whose `keys` entry is a non-empty literal, i.e. a value not a reference."""
+    keys = doc.get("keys") or {}
+    if not isinstance(keys, dict):
+        return []
+    return sorted(k for k, v in keys.items() if isinstance(v, str) and v.strip())
+
+
+def refuse_legacy(doc: dict, where: str) -> None:
+    """A file the migration was meant to empty, still holding a literal.
+
+    Every provider is checked, not just the selected one: a leftover `sk-…` for a
+    provider the card no longer uses is exactly as leaky as the active one, and it is
+    the value that survives a provider switch.
+    """
+    found = legacy_literals(doc)
+    if found:
+        die(f"{where} still holds a literal key for {', '.join(repr(p) for p in found)}. "
+            f"Run infra/migrate-settings-keys.py --apply, then sync again. The agents are "
+            f"left on their current config rather than read a value that is meant to be gone.")
+
+
+def refuse_tenant_literals() -> None:
+    """Refuse before writing anything if ANY tenant file still holds a literal.
+
+    Unconditional on purpose. A tenant file is read only for companies that have an
+    agent in the config, so checking only those would let a literal sit unnoticed in a
+    file that a different component reads — and the API refuses such a file already,
+    so the tenant is broken either way. Failing the whole sync is loud, one command to
+    fix, and cannot half-work.
+    """
+    if not os.path.isdir(COMPANIES_DIR):
+        return
+    culprits: list[str] = []
+    for org in sorted(os.listdir(COMPANIES_DIR)):
+        p = os.path.join(COMPANIES_DIR, org, "ai.json")
+        try:
+            doc = json.load(open(p))
+        except (FileNotFoundError, json.JSONDecodeError, NotADirectoryError):
+            continue
+        if legacy_literals(doc):
+            culprits.append(f"companies/{org}/ai.json")
+    if culprits:
+        die(f"{', '.join(culprits)} still hold a literal key. Run "
+            f"infra/migrate-settings-keys.py --apply, then sync again. No agent config "
+            f"was written.")
+
+
+def resolve(settings: dict) -> tuple[str, str, str]:
+    provider, model = seeded(settings)
+    refuse_legacy(settings, "settings.json")
+    refs = settings.get("key_refs") or {}
+    key = resolve_ref(refs[provider], f"key_refs.{provider}") if refs.get(provider) else ""
 
     # Fall back to env exactly like services/settings.ts keyFor() does, so the
     # agents and the API never disagree about which key is in play.
@@ -110,6 +265,11 @@ def render_block(provider: str, model: str, key: str, alias: str, owner: str) ->
 # Settings save overwrites it. The Settings page is the source of truth for
 # provider/model/key — the ACCOUNT page for {BLOCK_ALIAS}, a card's own settings
 # page for that card.
+#
+# This block holds a RESOLVED api_key because this runtime's config format has no
+# reference syntax. settings.json holds `env:`/`file:`/`vault:`/`kms:` instead, and
+# this file is 0600. Do not copy it into a repo, a ticket or a backup that is not
+# private.
 
 [providers.models.openai.{alias}]
 api_key = "{key}"
@@ -143,7 +303,9 @@ def resolve_for(org: str, account: tuple[str, str, str]) -> tuple[str, str, str,
     ai = company_ai(org)
     provider = ai.get("provider") or a_provider
     model = ai.get("model") or (a_model if provider == a_provider else "")
-    key = (ai.get("keys") or {}).get(provider) or (a_key if provider == a_provider else "")
+    refs = ai.get("key_refs") or {}
+    own = resolve_ref(refs[provider], f"companies/{org}/key_refs.{provider}") if refs.get(provider) else ""
+    key = own or (a_key if provider == a_provider else "")
     if provider == a_provider and model and key:
         owner = "card override + account fallback" if ai else "account settings"
     else:
@@ -153,6 +315,7 @@ def resolve_for(org: str, account: tuple[str, str, str]) -> tuple[str, str, str,
 
 def apply() -> None:
     s = read_settings()
+    refuse_tenant_literals()      # before anything is resolved or written
     account = resolve(s)          # (provider, model, key) — the account default
     a_provider, a_model, a_key = account
 
@@ -224,7 +387,13 @@ def apply() -> None:
 
     stamp = f"{datetime.datetime.now(datetime.timezone.utc):%Y%m%d%H%M%S}"
     shutil.copy2(CONFIG, f"{CONFIG}.bak-llmsync-{stamp}")
-    open(CONFIG, "w").write(cfg)
+    # The generated block carries a resolved key, so the file is 0600 even before it
+    # is written: a backup of it must not be world-readable either, hence copy2 (which
+    # preserves the mode) after this chmod below.
+    os.chmod(CONFIG, 0o600)
+    with open(CONFIG, "w") as fh:
+        fh.write(cfg)
+    os.chmod(CONFIG, 0o600)
 
     if not RESTART:
         print("  (ZEROCLAW_RESTART=0 — not restarting)")

@@ -44,6 +44,26 @@ would send the call without a credential and turn a configuration mistake into a
 | dashboard | `dashboard/src/lib/credentials.ts` | the same grammar, for an instant answer |
 | dashboard keys | `dashboard/src/api.ts` | break-glass key in memory only, gone on reload |
 | migration | `infra/migrate-settings-keys.py` | literals → `env:` or `file:#…`, prints no values |
+| agent runtime | `infra/sync-agent-provider.py` | resolves `key_refs` at sync time into `/etc/zeroclaw/config.toml` (0600) |
+
+## The one place a value is written
+
+The chat-agent runtime's `config.toml` has no reference syntax: it needs
+`api_key = "…"`. So the sync resolves the reference and writes the value, which makes
+that file the single place on the host where a provider key exists as a literal. Three
+properties keep it from becoming a second settings file:
+
+- it is written 0600, and the generated block says so in a comment, because a comment
+  is what stops someone copying the block into a ticket;
+- an unresolvable reference is a **refusal**, never `api_key = ""` — an empty key fails
+  every turn with a provider 401, which reads like "the provider is down";
+- a literal still sitting in `keys` in settings.json **or in any tenant `ai.json`** is
+  refused before anything is written, and the message names the file, not the value.
+
+The tenant check is deliberately unconditional, including companies that have no agent
+block: a literal in a file something else reads is a leak either way, and one command
+fixes it. The grammar is duplicated in Python (`parse_ref`) rather than shelling out to
+node, and a test compares both parsers directly instead of comparing their scheme lists.
 
 ## A file that still has literals
 
