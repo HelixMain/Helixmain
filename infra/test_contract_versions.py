@@ -119,7 +119,10 @@ class VersionedRecordTests(unittest.TestCase):
 
     def test_the_contract_documents_agree(self):
         api = (REPO_ROOT / "docs" / "contracts" / "openbot-api.md").read_text()
-        self.assertEqual(
+        # Two example payloads plus the prose sentence. The examples are validated
+        # block by block in test_openbot_api_contract; this only makes sure the doc
+        # still shows the field a reader is meant to copy.
+        self.assertGreaterEqual(
             len(re.findall(r'"version": 1', api)),
             2,
             "the company example and the binding example both show version 1",

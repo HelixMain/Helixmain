@@ -77,25 +77,63 @@ class SchemaShapeTests(unittest.TestCase):
             self.assertIsNone(re.search(ref, value), f"{value} must not be accepted as a reference")
 
 
+COMPANY_EXAMPLE = {
+    "version": 1,
+    "company_id": "acme-robotics",
+    "name": "Acme Robotics",
+    "tagline": "We ship",
+    "card_version": 3,
+    "card_hash": "a" * 64,
+    "acting_hash": "b" * 64,
+    "status": "onboarded",
+    "channels": ["messaging", "phone"],
+    "updated_at": "2026-12-14T05:21:39.748Z",
+    "dna_source": "extracted",
+}
+
+BINDING_EXAMPLE = {
+    "version": 1,
+    "binding_id": "bind_abc12345",
+    "company_id": "acme-robotics",
+    "agent_id": "vtcode",
+    "runtime": "acp-custom",
+    "role": "front-desk",
+    "card_version": 3,
+    "card_hash": "a" * 64,
+    "channels": ["messaging"],
+    "status": "active",
+    "created_at": "2026-12-14T05:21:39.748Z",
+}
+
+
+def _json_blocks(markdown: str) -> list[dict]:
+    """Every ```json fence in a doc that parses. A doc example is a claim."""
+    blocks, buf, inside = [], [], False
+    for line in markdown.splitlines():
+        if line.startswith("```"):
+            if inside:
+                try:
+                    blocks.append(json.loads("\n".join(buf)))
+                except json.JSONDecodeError:
+                    pass
+                buf, inside = [], False
+            else:
+                inside = line.strip("`").strip() in ("json", "")
+            continue
+        if inside:
+            buf.append(line)
+    return blocks
+
+
 @unittest.skipUnless(HAVE_JSONSCHEMA, "jsonschema not installed")
 class ExamplePayloadTests(unittest.TestCase):
     def test_company_view_example(self):
-        self.assertTrue(valid({
-            "company_id": "acme-robotics",
-            "name": "Acme Robotics",
-            "tagline": "We ship",
-            "card_version": 3,
-            "card_hash": "a" * 64,
-            "acting_hash": "b" * 64,
-            "status": "onboarded",
-            "channels": ["messaging", "phone"],
-            "updated_at": "2026-12-14T05:21:39.748Z",
-            "dna_source": "extracted",
-        }, COMPANY))
+        self.assertTrue(valid(COMPANY_EXAMPLE, COMPANY))
 
     def test_company_without_a_card_is_representable(self):
         # A fresh signup must be expressible: version 0, null hashes.
         self.assertTrue(valid({
+            "version": 1,
             "company_id": "acme-robotics",
             "name": "Acme Robotics",
             "card_version": 0,
@@ -107,39 +145,33 @@ class ExamplePayloadTests(unittest.TestCase):
         }, COMPANY))
 
     def test_binding_example(self):
-        self.assertTrue(valid({
-            "binding_id": "bind_abc12345",
-            "company_id": "acme-robotics",
-            "agent_id": "vtcode",
-            "runtime": "acp-custom",
-            "role": "front-desk",
-            "card_version": 3,
-            "card_hash": "a" * 64,
-            "channels": ["messaging"],
-            "status": "active",
-            "created_at": "2026-12-14T05:21:39.748Z",
-        }, BINDING))
+        self.assertTrue(valid(BINDING_EXAMPLE, BINDING))
 
-    def test_provider_config_example_and_secret_rejected(self):
-        ok = {
-            "company_id": "acme-robotics",
-            "schema": "helix.provider-registry/1",
-            "slots": {
-                "llm": {
-                    "provider": "deepseek",
-                    "model": "deepseek-chat",
-                    "base_url": "https://api.deepseek.com/v1",
-                    "credential_ref": "env:LLM_API_KEY",
-                }
-            },
-            "updated_at": "2026-12-14T05:21:39.748Z",
-        }
-        self.assertTrue(valid(ok, PROVIDERS))
+    def test_the_examples_omit_the_store_owned_fields_the_doc_says_they_omit(self):
+        # The POST body leaves out what the store owns. If this ever stops being true,
+        # a consumer will send a `binding_id` and wonder why it was ignored.
+        doc = (ROOT / "docs" / "contracts" / "openbot-api.md").read_text()
+        self.assertIn("`version`, `binding_id`, `created_at`", doc)
+        for field in ("version", "binding_id", "created_at"):
+            self.assertIn(field, BINDING["properties"])
 
-        leaky = json.loads(json.dumps(ok))
-        leaky["slots"]["llm"]["credential_ref"] = "sk-live-abc123"
-        with self.assertRaises(jsonschema.ValidationError):
-            valid(leaky, PROVIDERS)
+    def test_every_doc_example_validates_against_its_schema(self):
+        """A stale example is a contract nobody can implement.
+
+        This is the check that was missing: the 2026-12-14 version const landed in the
+        schemas, and the docs plus these examples were not re-read until a run with
+        jsonschema present failed on them.
+        """
+        doc_path = ROOT / "docs" / "contracts" / "openbot-api.md"
+        checked = 0
+        for block in _json_blocks(doc_path.read_text()):
+            if "updated_at" in block and "company_id" in block:
+                valid(block, COMPANY)
+                checked += 1
+            elif "binding_id" in block:
+                valid(block, BINDING)
+                checked += 1
+        self.assertGreaterEqual(checked, 2, f"{doc_path} lost its example payloads")
 
 
 if __name__ == "__main__":

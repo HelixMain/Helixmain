@@ -45,8 +45,8 @@ Rules that make this safe rather than polite:
   "name": "Acme Robotics",
   "tagline": "We ship",
   "card_version": 3,
-  "card_hash": "…64 hex…",
-  "acting_hash": "…64 hex…",
+  "card_hash": "7b23e8dbb4346772c813f8181d8e1028e933d61515b53efd8575760361c83565",
+  "acting_hash": "5ba76261455d045a3e2306a2616165a0b9fc7cc69d86f601d59a6d426473c80c",
   "status": "onboarded",
   "channels": ["messaging"],
   "updated_at": "2026-12-14T05:21:39.748Z",
@@ -54,6 +54,8 @@ Rules that make this safe rather than polite:
 }
 ```
 
+- The two hashes above are sample values with the right shape (64 lowercase hex), so the
+  block validates as written; the real ones are computed from the card on disk.
 - `card_version: 0` with null hashes is a REAL state (signed up, no card yet).
   OpenBot must treat it as "not ready to bind", never as a compile failure.
 - Hashes are recomputed by the reader from the card on disk; a mismatch is a hard
@@ -67,6 +69,22 @@ Rules that make this safe rather than polite:
 proposed**: operator key + `X-OpenBot-Binding: 1`) with a binding body minus the
 fields the store owns: `version`, `binding_id`, `created_at` → `201` with the stored
 binding.
+
+```json
+{
+  "version": 1,
+  "binding_id": "bind_9f2a1c0b7d4e5f60",
+  "company_id": "acme-robotics",
+  "agent_id": "vtcode",
+  "runtime": "openbot",
+  "role": "front-desk",
+  "card_version": 3,
+  "card_hash": "7b23e8dbb4346772c813f8181d8e1028e933d61515b53efd8575760361c83565",
+  "channels": ["messaging"],
+  "status": "active",
+  "created_at": "2026-12-14T05:21:39.748Z"
+}
+```
 
 Both records carry `"version": 1`, required and readable from the record. A consumer
 that meets a version it does not know must refuse the record rather than read it as
