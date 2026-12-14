@@ -30,6 +30,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import provider_registry as registry  # noqa: E402
 
 SCHEMA = "helix.company-backup/1"
+# Archive layout version: 1 = per-company only (pre-2026-12-14 archives,
+# recognised by the ABSENCE of layout_version); 2 = adds the platform
+# section (accounts, audit segments, settings, metering file, registry).
+LAYOUT_VERSION = 2
+# Always excluded, recorded in every manifest: literal credential files.
+# The master key is never in any archive; these are excluded for the same
+# reason — they ARE secrets, and refs are what backup carries.
+PLATFORM_EXCLUDED_ALWAYS = ("operator-keys", "session-secret", "master-key")
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 ACTING_KEYS = ("identity", "voice", "offerings", "operations", "policies", "handoff", "knowledge")
 REQUIRED_COMPANY_MEMBERS = ("CARD.md", "card.json")
@@ -473,6 +481,8 @@ def collect_company(slug: str, root: Path, sid_dir: Path) -> tuple[list[tuple[st
     if udir.is_dir():
         for p in sorted(udir.glob("*.jsonl")):
             add(f"usage/{p.name}", p)
+    if (cdir / "economic-receipts.jsonl").is_file():
+        add("economic-receipts.jsonl", cdir / "economic-receipts.jsonl")
     budir = cdir / "call-budget"
     if budir.is_dir():
         for p in sorted(budir.glob("*.json")):
@@ -495,7 +505,62 @@ def _tar_bytes(members: list[tuple[str, bytes]]) -> bytes:
     return buf.getvalue()
 
 
-def make_backup(slugs: list[str], root: Path, out: Path, *, secrets: Path, sid_dir: Path) -> dict[str, Any]:
+def _env_path(name: str, fallback: str) -> Path:
+    return Path(os.environ.get(name) or fallback)
+
+
+def collect_platform(*, accounts_dir: Path | None = None, audit_path: Path | None = None,
+                     settings_file: Path | None = None, metering_file: Path | None = None,
+                     registry_file: Path | None = None) -> tuple[list[tuple[str, bytes]], dict[str, Any]]:
+    """Platform-level OMO state (layout v2): auth accounts, audit ledger
+    segments, settings, the metering accounts file, the live provider
+    registry file. Every member passes the same plaintext-secret scan as
+    company members. A settings file carrying literal secrets is EXCLUDED
+    with a named record (never silently dropped, never archived): the
+    backup stays usable and the exclusion is visible in the manifest and
+    the restore report."""
+    members: list[tuple[str, bytes]] = []
+    excluded: list[dict[str, str]] = [{"path": n, "reason": "literal_credential_never_archived"}
+                                       for n in PLATFORM_EXCLUDED_ALWAYS]
+    def add(rel: str, src: Path) -> bool:
+        data = src.read_bytes()
+        try:
+            _scan_member(rel, data)
+        except BackupError:
+            excluded.append({"path": rel, "reason": "literal_secret_refused"})
+            return False
+        members.append((rel, data))
+        return True
+    acc_dir = accounts_dir or _env_path("HELIX_ACCOUNTS_DIR", "/etc/helix/accounts")
+    if acc_dir.is_dir():
+        for f in sorted(acc_dir.glob("*.json")):
+            add(f"accounts/{f.name}", f)
+    audit = audit_path or _env_path("HELIX_AUDIT_PATH", "/etc/helix/audit.jsonl")
+    seg = 0
+    while True:
+        src = audit if seg == 0 else Path(f"{audit}.{seg}")
+        if not src.is_file():
+            break
+        add(f"audit/{src.name}", src)
+        seg += 1
+        if seg > 64:
+            break
+    settings = settings_file or _env_path("HELIX_SETTINGS_FILE", "/etc/helix/settings.json")
+    if settings.is_file():
+        add("settings.json", settings)
+    metering = metering_file or _env_path("HELIX_ACCOUNTS_PATH", "/etc/helix/data/accounts.json")
+    if metering.is_file():
+        add("metering-accounts.json", metering)
+    reg = registry_file or Path(os.environ.get("HELIX_PROVIDER_REGISTRY") or "")
+    if str(reg) and reg.is_file():
+        add("provider-registry.json", reg)
+    info = {"members": [{"path": n, "sha256": hashlib.sha256(d).hexdigest(), "size": len(d)} for n, d in members],
+            "excluded": excluded}
+    return members, info
+
+
+def make_backup(slugs: list[str], root: Path, out: Path, *, secrets: Path, sid_dir: Path,
+                platform: dict[str, Any] | None = None) -> dict[str, Any]:
     if not slugs:
         _fail("BACKUP_NO_COMPANIES", "no company slug given (use --company SLUG or --all)")
     members: list[tuple[str, bytes]] = []
@@ -516,8 +581,12 @@ def make_backup(slugs: list[str], root: Path, out: Path, *, secrets: Path, sid_d
         secrets_info = {"present": True, "path": "secrets.enc.json",
                         "sha256": hashlib.sha256(data).hexdigest(), "size": len(data),
                         "note": "global encrypted envelope copied as-is; master key never included"}
-    manifest = {"schema": SCHEMA, "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    platform_members, platform_info = collect_platform(**(platform or {}))
+    members.extend(platform_members)
+    manifest = {"schema": SCHEMA, "layout_version": LAYOUT_VERSION,
+                "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 "companies": manifest_companies, "secrets": secrets_info,
+                "platform": platform_info,
                 "limits": "archive is unencrypted beyond the secret store envelope itself"}
     # manifest last entry in file list but written first in tar for early validation
     all_members = [("manifest.json", json.dumps(manifest, indent=2, sort_keys=True).encode())] + members
@@ -559,11 +628,18 @@ def read_archive(path: Path) -> tuple[dict[str, Any], dict[str, bytes]]:
     except Exception:
         _fail("BACKUP_MANIFEST_INVALID", "manifest.json is not valid JSON")
     if manifest.get("schema") != SCHEMA:
-        _fail("BACKUP_MANIFEST_INVALID", f"manifest schema is {manifest.get('schema')!r}, expected {SCHEMA}")
+        _fail("BACKUP_LAYOUT_UNKNOWN", f"manifest schema is {manifest.get('schema')!r}, expected {SCHEMA} (unknown layout)")
+    layout = manifest.get("layout_version", 1)  # absent = legacy layout 1
+    if layout not in (1, 2):
+        if isinstance(layout, int) and layout > LAYOUT_VERSION:
+            _fail("BACKUP_VERSION_UNSUPPORTED", f"archive layout_version {layout} is newer than this tool supports ({LAYOUT_VERSION}); upgrade the tool")
+        _fail("BACKUP_LAYOUT_UNKNOWN", f"manifest layout_version is {layout!r} (unknown layout)")
     listed: dict[str, dict[str, Any]] = {}
     for comp in manifest.get("companies") or []:
         for entry in comp.get("members") or []:
             listed[entry["path"]] = entry
+    for entry in (manifest.get("platform") or {}).get("members") or []:
+        listed[entry["path"]] = entry
     if manifest.get("secrets", {}).get("present"):
         listed["secrets.enc.json"] = {"path": "secrets.enc.json",
                                        "sha256": manifest["secrets"].get("sha256"),
@@ -578,9 +654,9 @@ def read_archive(path: Path) -> tuple[dict[str, Any], dict[str, bytes]]:
     for name, entry in listed.items():
         data = raw[name]
         if entry.get("size") is not None and len(data) != entry["size"]:
-            _fail("BACKUP_CORRUPT", f"member {name} size {len(data)} != manifest {entry['size']}")
+            _fail("BACKUP_HASH_MISMATCH", f"member {name} size {len(data)} != manifest {entry['size']}")
         if entry.get("sha256") and hashlib.sha256(data).hexdigest() != entry["sha256"]:
-            _fail("BACKUP_CORRUPT", f"member {name} sha256 does not match the manifest")
+            _fail("BACKUP_HASH_MISMATCH", f"member {name} sha256 does not match the manifest")
     for comp in manifest.get("companies") or []:
         for req in comp.get("required_members") or []:
             if req not in raw:
@@ -589,7 +665,8 @@ def read_archive(path: Path) -> tuple[dict[str, Any], dict[str, bytes]]:
 
 
 def restore_archive(archive: Path, target_root: Path, *, company: str | None = None,
-                    overwrite: bool = False, bindings_dir: Path | None = None) -> dict[str, Any]:
+                    overwrite: bool = False, bindings_dir: Path | None = None,
+                    platform_dir: Path | None = None) -> dict[str, Any]:
     manifest, raw = read_archive(archive)
     slugs = [c["slug"] for c in manifest.get("companies") or []]
     if company:
@@ -601,6 +678,17 @@ def restore_archive(archive: Path, target_root: Path, *, company: str | None = N
         slugs = [company]
     if not slugs:
         _fail("BACKUP_NO_COMPANIES", "archive manifest names no companies")
+    platform_entries = (manifest.get("platform") or {}).get("members") or []
+    platform_excluded = (manifest.get("platform") or {}).get("excluded") or []
+    plat_dir = platform_dir or (target_root.parent / "platform")
+    # All member hashes were verified in read_archive BEFORE anything is
+    # written; platform non-empty targets are likewise refused up front.
+    if platform_entries:
+        for entry in platform_entries:
+            dest = plat_dir / entry["path"]
+            if dest.is_file() and dest.read_bytes() != raw[entry["path"]] and not overwrite:
+                _fail("RESTORE_TARGET_NONEMPTY",
+                      f"{dest} already exists with different content; pass --overwrite to replace platform state")
     secrets_present = bool(manifest.get("secrets", {}).get("present"))
     staged_secrets = target_root / "secrets.enc.json"
     # Secrets must be provably loadable with the caller's key BEFORE anything is written.
@@ -662,8 +750,42 @@ def restore_archive(archive: Path, target_root: Path, *, company: str | None = N
                     dst.write_bytes(src.read_bytes())
                     os.chmod(dst, 0o600)
             reports.append(report)
+    platform_restored: list[str] = []
+    for entry in platform_entries:
+        dest = plat_dir / entry["path"]
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(raw[entry["path"]])
+        os.chmod(dest, 0o600)
+        platform_restored.append(entry["path"])
     return {"restored": slugs, "target_root": str(target_root), "reports": reports,
+            "platform": {"restored": platform_restored, "excluded": platform_excluded,
+                         "dir": str(plat_dir) if platform_entries else None},
             "secrets": {"present": secrets_present, "path": str(staged_secrets) if secrets_present else None}}
+
+
+def migrate_archive(archive: Path, out: Path) -> dict[str, Any]:
+    """Rewrite a legacy layout-1 archive as layout 2 (member bytes
+    unchanged; manifest gains layout_version + the platform section).
+    Refuses unknown layouts via read_archive; a layout-2 archive is
+    refused as already_current rather than rewritten pointlessly."""
+    manifest, raw = read_archive(archive)
+    layout = manifest.get("layout_version", 1)
+    if layout >= LAYOUT_VERSION:
+        _fail("BACKUP_ALREADY_CURRENT", f"archive is already layout {layout}; nothing to migrate")
+    new_manifest = dict(manifest)
+    new_manifest["layout_version"] = LAYOUT_VERSION
+    new_manifest["migrated_from_layout"] = layout
+    new_manifest["platform"] = {"members": [], "excluded": [
+        {"path": n, "reason": "literal_credential_never_archived"} for n in PLATFORM_EXCLUDED_ALWAYS]}
+    members = [("manifest.json", json.dumps(new_manifest, indent=2, sort_keys=True).encode())]
+    members += [(n, d) for n, d in sorted(raw.items()) if n != "manifest.json"]
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_name(out.name + f".{os.getpid()}.tmp")
+    tmp.write_bytes(_tar_bytes(members))
+    os.chmod(tmp, 0o600)
+    tmp.replace(out)
+    return {"migrated_from_layout": layout, "layout_version": LAYOUT_VERSION,
+            "companies": [c["slug"] for c in manifest.get("companies") or []]}
 
 
 def list_company_slugs(root: Path) -> list[str]:
@@ -700,9 +822,17 @@ def main(argv: list[str]) -> int:
                 if not slug:
                     _fail("CLI_USAGE", "backup needs --company SLUG or --all")
                 slugs = [slug]
+            def _path_flag(name):
+                v = _arg(rest, name)
+                return Path(v) if v else None
             manifest = make_backup(slugs, root, Path(out_s),
                                    secrets=secrets_file(_arg(rest, "--secrets-file")),
-                                   sid_dir=sid_cards_dir(_arg(rest, "--sid-cards-dir")))
+                                   sid_dir=sid_cards_dir(_arg(rest, "--sid-cards-dir")),
+                                   platform={"accounts_dir": _path_flag("--accounts-dir"),
+                                             "audit_path": _path_flag("--audit-path"),
+                                             "settings_file": _path_flag("--settings-file"),
+                                             "metering_file": _path_flag("--metering-file"),
+                                             "registry_file": _path_flag("--provider-registry-file")})
             print(json.dumps({"ok": True, "archive": out_s,
                               "companies": [c["slug"] for c in manifest["companies"]],
                               "secrets_present": manifest["secrets"]["present"]}))
@@ -715,7 +845,8 @@ def main(argv: list[str]) -> int:
                 Path(archive_s), Path(target_s),
                 company=_arg(rest, "--company"),
                 overwrite="--overwrite" in rest,
-                bindings_dir=Path(_arg(rest, "--bindings-dir")) if _arg(rest, "--bindings-dir") else None)
+                bindings_dir=Path(_arg(rest, "--bindings-dir")) if _arg(rest, "--bindings-dir") else None,
+                platform_dir=Path(_arg(rest, "--platform-dir")) if _arg(rest, "--platform-dir") else None)
             print(json.dumps({"ok": True, **result}, default=str))
             return 0
         if cmd == "verify":
@@ -732,7 +863,14 @@ def main(argv: list[str]) -> int:
                                         secrets=secrets_file(_arg(rest, "--secrets-file")))
             print(json.dumps({"ok": True, "report": report}, default=str))
             return 0
-        _fail("CLI_USAGE", f"unknown command {cmd!r} (backup|restore|verify)")
+        if cmd == "migrate":
+            archive_s, out_s = _arg(rest, "--archive"), _arg(rest, "--out")
+            if not archive_s or not out_s:
+                _fail("CLI_USAGE", "migrate needs --archive PATH --out PATH")
+            report = migrate_archive(Path(archive_s), Path(out_s))
+            print(json.dumps({"ok": True, **report}))
+            return 0
+        _fail("CLI_USAGE", f"unknown command {cmd!r} (backup|restore|verify|migrate)")
     except BackupError as exc:
         print(json.dumps({"ok": False, "code": exc.code, "error": str(exc)}), file=sys.stderr)
         return 1

@@ -4,6 +4,12 @@
   python3 infra/health-check.py [--company SLUG | --all] [--companies-dir DIR]
           [--secrets-file PATH] [--min-free-mb N] [--format json|text]
 
+With --platform, platform-level tri-state items are added: API reachable,
+gatekeeper reachable, audit ledger chain verifies (storage is the disk
+item, ledger is the per-company usage ledger). Unreachable services are
+`skip` in dev/staging and `fail` when HELIX_ENVIRONMENT=prod — a health
+check must never call an absent service "ok".
+
 Per company: data dir readable, card hash valid (CARD.md frontmatter and
 card.json agree with a recomputation), secrets store loadable with
 HELIX_SECRETS_KEY, usage ledger readable and self-consistent, provider
@@ -15,7 +21,7 @@ Exit: 0 = every item ok, 1 = any fail, 3 = no fail but something skipped,
 No secret value is ever printed: refs and booleans only.
 """
 from __future__ import annotations
-import json, os, shutil, sys
+import hashlib, json, os, shutil, sys, urllib.error, urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -100,7 +106,84 @@ def disk_item(root: Path, min_free_mb: int) -> dict:
                  f"{free_mb} MB free at {probe} (minimum {min_free_mb} MB)")
 
 
-def run(slugs, root: Path, secrets: Path, min_free_mb: int) -> dict:
+
+def _reachable(url: str, timeout: float = 2.0) -> tuple[bool, str]:
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as r:
+            return True, f"{url} answered HTTP {r.status}"
+    except urllib.error.HTTPError as exc:
+        return True, f"{url} answered HTTP {exc.code} (server reachable)"
+    except Exception as exc:
+        return False, f"{url} did not answer ({type(exc).__name__})"
+
+
+def _service_item(name: str, url: str, down_code: str) -> dict:
+    ok, detail = _reachable(url)
+    if ok:
+        return _item(None, name, "ok", None, detail)
+    if (os.environ.get("HELIX_ENVIRONMENT") or "").strip().lower() == "prod":
+        return _item(None, name, "fail", down_code, detail + "; HELIX_ENVIRONMENT=prod, so unreachable is a failure")
+    return _item(None, name, "skip", down_code, detail + "; not probed as a failure outside prod")
+
+
+_AUDIT_ACTOR_KEYS = ("tenant", "level", "via", "tokenId", "fingerprint")
+_AUDIT_BODY_KEYS = ("seq", "id", "ts", "actor", "action", "decision", "reason",
+                    "scope", "route", "receiptId", "prevHash")
+
+
+def verify_audit_chain(audit_path: Path) -> dict:
+    """Mirror of the API auditLog chain (services/auditLog.ts): body is the
+    compact JSON of the entry without `hash`, in the writer's key order;
+    hash = sha256(prevHash + body). Segments (.1, .2, …) are read oldest
+    first, matching the backup rotation."""
+    segments = []
+    for i in range(64, 0, -1):
+        seg = Path(f"{audit_path}.{i}")
+        if seg.is_file():
+            segments.append(seg)
+    if audit_path.is_file():
+        segments.append(audit_path)
+    if not segments:
+        return {"present": False, "entries": 0}
+    entries = []
+    for seg in segments:
+        for line in seg.read_text().splitlines():
+            if line.strip():
+                entries.append(json.loads(line))
+    prev = entries[0].get("prevHash") if entries else None
+    for idx, e in enumerate(entries):
+        if e.get("prevHash") != prev:
+            raise ValueError(f"audit chain break at entry {idx + 1}")
+        body = {k: e.get(k) for k in _AUDIT_BODY_KEYS}
+        body["actor"] = {k: (e.get("actor") or {}).get(k) for k in _AUDIT_ACTOR_KEYS}
+        raw = json.dumps(body, separators=(",", ":"), ensure_ascii=False)
+        expect = hashlib.sha256((prev + raw).encode()).hexdigest()
+        if expect != e.get("hash"):
+            raise ValueError(f"audit hash mismatch at entry {idx + 1}")
+        prev = e["hash"]
+    return {"present": True, "entries": len(entries)}
+
+
+def platform_items() -> list[dict]:
+    items = []
+    api_url = os.environ.get("HELIX_HEALTH_API_URL") or "http://127.0.0.1:3101/health"
+    gk_url = os.environ.get("HELIX_HEALTH_GATEKEEPER_URL") or "http://127.0.0.1:9100/held"
+    items.append(_service_item("api_reachable", api_url, "API_UNREACHABLE"))
+    items.append(_service_item("gatekeeper_reachable", gk_url, "GATEKEEPER_UNREACHABLE"))
+    audit_path = Path(os.environ.get("HELIX_AUDIT_PATH") or "/etc/helix/audit.jsonl")
+    try:
+        audit = verify_audit_chain(audit_path)
+        if audit["present"]:
+            items.append(_item(None, "audit_ledger_chain", "ok", None,
+                               f"{audit['entries']} entr(ies) across segment(s) verify end-to-end (hashes only, no values shown)"))
+        else:
+            items.append(_item(None, "audit_ledger_chain", "skip", "AUDIT_ABSENT",
+                               f"no audit ledger at {audit_path} (or segments): nothing was checked"))
+    except Exception as exc:
+        items.append(_item(None, "audit_ledger_chain", "fail", "AUDIT_CHAIN_BROKEN", str(exc)))
+    return items
+
+def run(slugs, root: Path, secrets: Path, min_free_mb: int, include_platform: bool = False) -> dict:
     items: list[dict] = []
     if not slugs:
         items.append(_item(None, "data_dir_readable", "fail", "NO_COMPANIES",
@@ -108,6 +191,8 @@ def run(slugs, root: Path, secrets: Path, min_free_mb: int) -> dict:
     for slug in slugs:
         items.extend(check_company(slug, root, secrets))
     items.append(disk_item(root, min_free_mb))
+    if include_platform:
+        items.extend(platform_items())
     counts = {"ok": 0, "fail": 0, "skip": 0}
     for it in items:
         counts[it["status"]] = counts.get(it["status"], 0) + 1
@@ -132,13 +217,13 @@ def main(argv: list[str]) -> int:
     if fmt not in ("json", "text"):
         print(json.dumps({"ok": False, "error": f"unknown --format {fmt!r}"}))
         return 2
-    known = {"--company", "--all", "--companies-dir", "--secrets-file", "--min-free-mb", "--format"}
+    known = {"--company", "--all", "--companies-dir", "--secrets-file", "--min-free-mb", "--format", "--platform"}
     i = 0
     while i < len(argv):
         a = argv[i]
         if a in ("--company", "--companies-dir", "--secrets-file", "--min-free-mb", "--format"):
             i += 2
-        elif a == "--all":
+        elif a in ("--all", "--platform"):
             i += 1
         else:
             print(json.dumps({"ok": False, "error": f"unknown argument {a}"}))
@@ -155,7 +240,7 @@ def main(argv: list[str]) -> int:
         slugs = [company]
     else:
         slugs = cb.list_company_slugs(root)
-    report = run(slugs, root, secrets, min_free)
+    report = run(slugs, root, secrets, min_free, include_platform="--platform" in argv)
     if fmt == "text":
         for it in report["items"]:
             print(f"{it['company'] or '-':<24} {it['item']:<24} {it['status']:<5} {it['code'] or '-':<28} {it['detail']}")

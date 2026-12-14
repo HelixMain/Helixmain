@@ -231,7 +231,7 @@ class CompanyBackupTests(unittest.TestCase):
         tampered = self._rebuild_tar(lambda n, d: (b"X" + d[1:]) if n.endswith("/providers.json") else d)
         with self.assertRaises(cb.BackupError) as cm:
             cb.restore_archive(tampered, self.base / "t2", company="acme-fixture")
-        self.assertEqual(cm.exception.code, "BACKUP_CORRUPT")
+        self.assertEqual(cm.exception.code, "BACKUP_HASH_MISMATCH")
         trunc = self.base / "trunc.tar.gz"
         trunc.write_bytes(self.archive.read_bytes()[:40])
         with self.assertRaises(cb.BackupError) as cm:
