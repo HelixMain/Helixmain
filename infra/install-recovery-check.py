@@ -161,6 +161,29 @@ def npm_ci(tree: Path, rel: str) -> bool:
         code, out = run(["npm", "ci", "--no-audit", "--no-fund"], cwd=d, timeout=600)
     return code == 0
 
+def npm_install_compiler_temp(tree: Path) -> bool:
+    """Install a TEMP tree's compiler build/test deps only.
+
+    promptfoo is an eval-only devDependency (`npm run eval`) whose tree is
+    ~2.5G (onnxruntime/@openai/...); at 99% disk a full temp-tree npm ci
+    ENOSPCs before anything is proven. So in the TEMP copy only, drop
+    promptfoo from devDependencies, drop the lockfile, and install the
+    remaining declared ranges (typescript, @types/node) with
+    --ignore-scripts. The repo's own package.json/lockfile are never
+    touched, and every check name says promptfoo was omitted: a full
+    declared-deps npm ci of the compiler is NOT claimed by these phases
+    until the host has the disk headroom for it.
+    """
+    d = tree / "dna-foundry/compiler"
+    pkg = d / "package.json"
+    doc = json.loads(pkg.read_text())
+    doc.get("devDependencies", {}).pop("promptfoo", None)
+    pkg.write_text(json.dumps(doc, indent=2))
+    lock = d / "package-lock.json"
+    if lock.exists(): lock.unlink()
+    code, out = run(["npm", "install", "--no-audit", "--no-fund", "--ignore-scripts"], cwd=d, timeout=600)
+    return code == 0
+
 def count_from(out: str, label: str) -> str:
     m = re.findall(r"(?:pass|tests?)\s*[: ]\s*(\d+)", out)
     return f"{label}: {out.strip().splitlines()[-1][:120] if out.strip() else '?'}"
@@ -174,7 +197,9 @@ def phase_clean(work: Path) -> Path:
     if code == 0:
         code, out = run([str(venv / "bin/pip"), "install", "-q", "cryptography", "jsonschema"], timeout=600)
         check("clean: pip install cryptography jsonschema", code == 0, tail(out))
-    for rel in ("dna-foundry/compiler", "dna-foundry/api", "dashboard"):
+    ok = npm_install_compiler_temp(fresh)
+    check("clean: npm deps dna-foundry/compiler (promptfoo eval dep omitted in temp tree only; full npm ci needs ~2.5G free)", ok)
+    for rel in ("dna-foundry/api", "dashboard"):
         ok = npm_ci(fresh, rel)
         check(f"clean: npm deps {rel}", ok)
     ok = npm_ci(fresh, "dna-foundry/mcp")
@@ -191,7 +216,11 @@ def phase_clean(work: Path) -> Path:
         check(f"clean: {name}", code == 0, f"pass={m[-1] if m else '?'} {tail(out)}")
     code, out = run([str(venv / "bin/python"), "-m", "unittest", "discover", "-s", "infra", "-p", "test_*.py"], cwd=fresh, timeout=900)
     m = re.search(r"Ran (\d+) tests", out)
-    check("clean: infra unittest (fresh venv)", code == 0 and "OK" in out, f"ran={m.group(1) if m else '?'} {tail(out)}")
+    ms = re.search(r"skipped=(\d+)", out)
+    # Skips (sibling-repo tests absent in a lone clone) are reported, never
+    # counted as passes: the verdict carries the skip count in its detail.
+    check("clean: infra unittest (fresh venv)", code == 0 and "OK" in out,
+          f"ran={m.group(1) if m else '?'} skipped={ms.group(1) if ms else '0'} {tail(out)}")
     return fresh
 
 CARD = {
@@ -215,12 +244,14 @@ def phase_upgrade(work: Path, head_tree: Path) -> None:
     check(f"upgrade: prev ref {PREV_REF} exists", code0 == 0)
     if code0 != 0: return
     archive(PREV_REF, prev_root)
-    for rel in ("dna-foundry/compiler", "dna-foundry/api"):
-        # prev lockfile is stale (the clean phase proved it; HEAD regenerated it),
-        # so the prev tree installs with npm install, exactly as an operator of
-        # that era would have had to.
-        code_i, out_i = run(["npm", "install", "--no-audit", "--no-fund"], cwd=prev_root / rel, timeout=900)
-        check(f"upgrade: prev deps {rel} (npm install; prev lockfile stale)", code_i == 0, tail(out_i))
+    # prev lockfile is stale (the clean phase proved it; HEAD regenerated it),
+    # so the prev tree installs with npm install, exactly as an operator of
+    # that era would have had to. Compiler: temp-tree promptfoo omission as
+    # in the clean phase (labelled, repo files untouched).
+    ok_c = npm_install_compiler_temp(prev_root)
+    check("upgrade: prev deps dna-foundry/compiler (npm install, promptfoo omitted in temp tree only)", ok_c)
+    code_i, out_i = run(["npm", "install", "--no-audit", "--no-fund"], cwd=prev_root / "dna-foundry/api", timeout=900)
+    check("upgrade: prev deps dna-foundry/api (npm install; prev lockfile stale)", code_i == 0, tail(out_i))
     code, out = run(["npm", "run", "build"], cwd=prev_root / "dna-foundry/compiler", timeout=600)
     check("upgrade: prev compiler build", code == 0, tail(out))
     code, out = run(["npm", "run", "build"], cwd=prev_root / "dna-foundry/api", timeout=600)
@@ -246,6 +277,20 @@ def phase_upgrade(work: Path, head_tree: Path) -> None:
         check("upgrade: prev encrypts secret store", code == 0, tail(out))
     finally:
         api.stop()
+    # Byte-identical baseline: every company file + the encrypted store the
+    # PREVIOUS head wrote, hashed before HEAD ever boots on this state.
+    import hashlib as _hl
+    def _snap():
+        snap = {}
+        comp = state / "companies" / slug
+        for p in sorted(comp.rglob("*")):
+            if p.is_file():
+                snap[str(p.relative_to(state))] = _hl.sha256(p.read_bytes()).hexdigest()
+        sp = state / "secrets.enc.json"
+        if sp.is_file():
+            snap["secrets.enc.json"] = _hl.sha256(sp.read_bytes()).hexdigest()
+        return snap
+    before = _snap()
     # --- current HEAD reads the previous head's state ---
     api2 = Api(head_tree, state)
     try:
@@ -262,6 +307,10 @@ def phase_upgrade(work: Path, head_tree: Path) -> None:
         check("upgrade: prev card file readable", st == 200 and body.get("id") == "dna_upgradecheck1", f"status={st} id={body.get('id') if isinstance(body, dict) else body}")
     finally:
         api2.stop()
+    after = _snap()
+    changed = sorted(k for k in before if after.get(k) != before[k])
+    check("upgrade: prev company/secret state byte-identical after HEAD boot+reads",
+          not changed and bool(before), f"files={len(before)} changed={changed or 'none'}")
 
 def phase_recover(work: Path, head_tree: Path) -> None:
     state = work / "recover-state"
