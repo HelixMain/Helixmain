@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -217,6 +218,61 @@ class EcoSeedTests(unittest.TestCase):
         except ImportError:
             self.skipTest("jsonschema not installed")
         jsonschema.validate(json.loads(ECO_SEED.read_text()), json.loads(SCHEMA.read_text()))
+
+    # Free route + premium route for every role (MASTER 2026-12-14): the
+    # providers slot is the free/local default; the premium paid adapter is
+    # an aspect-scoped slot, disabled until a config flip enables it.
+    PREMIUM_SCOPES = {
+        "brain": ("llm", "deepseek-reasoner"),
+        "extraction": ("llm", "deepseek-reasoner"),
+        "avatar": ("image", "Nano Banana Pro"),
+        "video": ("video", "HeyGen talking avatar"),
+        "jingle": ("jingle", "ElevenLabs Music"),
+        "voice": ("speech_tts", "Cartesia Sonic"),
+        "transcription": ("speech_stt", "Deepgram Flux"),
+        "embeddings": ("embeddings", "Voyage embeddings"),
+        "carrier": ("telephony", "Telnyx trunk via FreeSWITCH"),
+    }
+    FREE_ROLES = ("llm", "image", "video", "jingle", "speech_tts",
+                  "speech_stt", "embeddings", "telephony")
+
+    def test_every_role_has_a_free_default_and_a_premium_option(self):
+        doc = json.loads(ECO_SEED.read_text())
+        for role in self.FREE_ROLES:
+            slot = doc["providers"][role]
+            self.assertTrue(slot.get("model"), role)
+            ref = slot.get("credential_ref")
+            # Free route: local (null) or a named env reference. Never a value.
+            self.assertTrue(ref is None or str(ref).startswith("env:"), (role, ref))
+        for aspect, (role, model) in self.PREMIUM_SCOPES.items():
+            slot = doc["scopes"][aspect][role]
+            self.assertEqual(slot["model"], model, aspect)
+            self.assertIs(slot["enabled"], False, aspect)
+            self.assertTrue(str(slot["credential_ref"]).startswith("secret://"), aspect)
+
+    def test_premium_is_an_option_not_the_default_route(self):
+        self._install_seed()
+        free = self.mod.resolve_role("llm", tenant="eco")
+        self.assertEqual(free["model"], "deepseek/deepseek-chat:free")
+        self.assertEqual(free["source"], "tenant")
+        premium = self.mod.resolve_role("llm", tenant="eco", aspect="brain")
+        self.assertEqual(premium["model"], "deepseek-reasoner")
+        self.assertEqual(premium["source"], "tenant-aspect")
+        self.assertIs(premium["enabled"], False)
+        self.assertEqual(premium["credential_ref"], "secret://helix/providers/deepseek")
+        image = self.mod.resolve_role("image", tenant="eco", aspect="avatar")
+        self.assertEqual(image["model"], "Nano Banana Pro")
+        self.assertIs(image["enabled"], False)
+
+    def test_seed_carries_no_literal_secret(self):
+        text = ECO_SEED.read_text()
+        self.assertNotRegex(text, r"sk-[A-Za-z0-9]|nsec1|-----BEGIN")
+        doc = json.loads(text)
+        refs = [s.get("credential_ref") for s in doc["providers"].values()]
+        refs += [s.get("credential_ref") for scoped in doc["scopes"].values() for s in scoped.values()]
+        ref_re = r"^(env:[A-Z_][A-Z0-9_]*|secret://[A-Za-z0-9_./:#-]+|derived:[a-z0-9-]+)$"
+        for ref in refs:
+            self.assertTrue(ref is None or re.fullmatch(ref_re, str(ref)), ref)
 
 
 if __name__ == "__main__":

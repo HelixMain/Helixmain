@@ -166,7 +166,51 @@ not something OMO can fix without editing another repo.
 6. **Dirac**: needs the exact upstream source; nothing installable was found
    under that name.
 
-## 7. Reproduce
+## 7. Registry seeds: free route + premium route for every role (2026-12-14)
+
+`agent-os/contracts/provider-registry.eco-seed.json` is the Eco tenant seed.
+Shape rule (schema `helix.provider-registry/1`): `providers.<role>` is the
+free/local default route; the premium paid adapter for the same role is an
+aspect-scoped override under `scopes.<aspect>.<role>`, shipped with
+`enabled: false`. Turning premium on is a config flip (`enabled: true` on
+along the registry's existing loading layers) — no code change, no identity
+recreation. Premium slots carry `secret://helix/...` credential REFERENCES
+only; no literal key material exists in the seed, and `resolve_role` returns
+the reference, never a value. The role list is closed by the schema, so
+aspects with no role (below) are named gaps, not silent omissions.
+
+| Capability (spec) | Role | Free/local default (Tier 0) | Premium option (`enabled: false`) |
+| --- | --- | --- | --- |
+| Brain / reasoning | `llm` | OpenRouter `deepseek/deepseek-chat:free` (`env:OPENROUTER_API_KEY` ref) | scope `brain`: DeepSeek Pro (`deepseek-reasoner`, `secret://helix/providers/deepseek`) |
+| Company extraction LLM | `llm` | same free route | scope `extraction`: DeepSeek Pro, same vault ref |
+| Avatar / mascot image | `image` | FLUX.2 Klein 4B (local weights) | scope `avatar`: Nano Banana Pro (`secret://helix/providers/google-ai-pro`) |
+| Video | `video` | Wan 2.2 (local weights) | scope `video`: HeyGen talking avatar (`secret://helix/providers/heygen`) |
+| Jingle / sonic logo | `jingle` | ACE-Step 1.5 (local weights) | scope `jingle`: ElevenLabs Music (`secret://helix/providers/elevenlabs`) |
+| Voice TTS (realtime) | `speech_tts` | Kokoro (local), fallback Qwen3-TTS | scope `voice`: Cartesia Sonic (`secret://helix/providers/cartesia`) |
+| Transcription STT | `speech_stt` | faster-whisper (local) | scope `transcription`: Deepgram Flux (`secret://helix/providers/deepgram`) |
+| Embeddings / memory search | `embeddings` | BGE-M3 (local weights) | scope `embeddings`: Voyage (`secret://helix/providers/voyage`) |
+| Telephony door | `telephony` | FreeSWITCH loopback profile (no credential) | scope `carrier`: Telnyx trunk via FreeSWITCH (`secret://helix/telephony/telnyx`) |
+| Memory boundary | top-level `memory` | `private` scope, namespace `eco`, retention `keep`, sqlite adapter | n/a (policy block, not a provider) |
+| Coding agents (ACP) | not a registry role | VTCode (local/BYOK), Kiro CLI free hosted — registered in `custom-agents.json` (§2–4) | Devin/Codex-class agents join the same ACP picker the same way; sign-ins are §6 named skips |
+
+Defaults are starting defaults from the user specs on file (Free tier map +
+model-lockdown-matrix, 2026-12-13, incl. the approval clarification:
+DeepSeek brain, FLUX.2 Klein, Wan 2.2, ACE-Step, Kokoro, BGE-M3, Google AI
+Pro Tier 1 first). The account-level Tier 1 subscription entry
+(`secret://helix/subscriptions/tier1`, $19.99) already lives in
+`provider-registry.defaults.json`; the Eco seed keeps `subscriptions: []`
+(Phase 1 spends nothing). Every pick swaps by editing this JSON only.
+
+Named schema gaps — capabilities in the specs with NO role in the closed
+schema list, so they cannot be seeded honestly today: web scrape/fetch
+(Firecrawl free adapter vs hosted), vision check (Qwen-VL/Gemma class),
+image/video upscale and finishing (ffmpeg chain), document OCR
+(Docling/PaddleOCR class), talking-head lip-sync (MuseTalk/EchoMimic
+class). Seeding them needs a schema role extension (Bino interface
+decision), not a seed-file invention: an unknown role is refused at load
+by design.
+
+## 8. Reproduce
 
 ```bash
 ssh contabo-vps

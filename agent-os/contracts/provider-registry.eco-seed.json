@@ -6,10 +6,11 @@
       "base_url": "https://openrouter.ai/api/v1",
       "model": "deepseek/deepseek-chat:free",
       "tiers": {
-        "flash": "deepseek/deepseek-chat:free",
-        "pro": "deepseek/deepseek-chat:free"
+        "free": "deepseek/deepseek-chat:free"
       },
-      "fallback": ["deepseek-chat"],
+      "fallback": [
+        "deepseek-chat"
+      ],
       "credential_ref": "env:OPENROUTER_API_KEY"
     },
     "image": {
@@ -30,14 +31,123 @@
     "speech_tts": {
       "adapter": "local-weights",
       "model": "Kokoro",
-      "fallback": ["Qwen3-TTS"],
+      "fallback": [
+        "Qwen3-TTS"
+      ],
+      "credential_ref": null
+    },
+    "speech_stt": {
+      "adapter": "local-weights",
+      "model": "faster-whisper",
       "credential_ref": null
     },
     "embeddings": {
       "adapter": "local-weights",
       "model": "BGE-M3",
       "credential_ref": null
+    },
+    "telephony": {
+      "adapter": "freeswitch",
+      "model": "FreeSWITCH loopback profile",
+      "capabilities": [
+        "telephony.inbound"
+      ],
+      "credential_ref": null
     }
   },
-  "subscriptions": []
+  "scopes": {
+    "brain": {
+      "llm": {
+        "adapter": "openai-compat",
+        "base_url": "https://api.deepseek.com/v1",
+        "model": "deepseek-reasoner",
+        "credential_ref": "secret://helix/providers/deepseek",
+        "enabled": false,
+        "capabilities": [
+          "llm.chat",
+          "llm.reason"
+        ]
+      }
+    },
+    "extraction": {
+      "llm": {
+        "adapter": "openai-compat",
+        "base_url": "https://api.deepseek.com/v1",
+        "model": "deepseek-reasoner",
+        "credential_ref": "secret://helix/providers/deepseek",
+        "enabled": false,
+        "capabilities": [
+          "llm.chat",
+          "llm.extract"
+        ]
+      }
+    },
+    "avatar": {
+      "image": {
+        "adapter": "google-gemini",
+        "model": "Nano Banana Pro",
+        "credential_ref": "secret://helix/providers/google-ai-pro",
+        "enabled": false
+      }
+    },
+    "video": {
+      "video": {
+        "adapter": "heygen",
+        "model": "HeyGen talking avatar",
+        "credential_ref": "secret://helix/providers/heygen",
+        "enabled": false
+      }
+    },
+    "jingle": {
+      "jingle": {
+        "adapter": "elevenlabs",
+        "model": "ElevenLabs Music",
+        "credential_ref": "secret://helix/providers/elevenlabs",
+        "enabled": false
+      }
+    },
+    "voice": {
+      "speech_tts": {
+        "adapter": "cartesia",
+        "model": "Cartesia Sonic",
+        "credential_ref": "secret://helix/providers/cartesia",
+        "enabled": false
+      }
+    },
+    "transcription": {
+      "speech_stt": {
+        "adapter": "deepgram",
+        "model": "Deepgram Flux",
+        "credential_ref": "secret://helix/providers/deepgram",
+        "enabled": false
+      }
+    },
+    "embeddings": {
+      "embeddings": {
+        "adapter": "voyage",
+        "model": "Voyage embeddings",
+        "credential_ref": "secret://helix/providers/voyage",
+        "enabled": false
+      }
+    },
+    "carrier": {
+      "telephony": {
+        "adapter": "freeswitch",
+        "model": "Telnyx trunk via FreeSWITCH",
+        "credential_ref": "secret://helix/telephony/telnyx",
+        "enabled": false,
+        "capabilities": [
+          "telephony.inbound",
+          "telephony.outbound"
+        ]
+      }
+    }
+  },
+  "subscriptions": [],
+  "memory": {
+    "scope": "private",
+    "namespace": "eco",
+    "retention": "keep",
+    "adapter": "sqlite"
+  }
 }
