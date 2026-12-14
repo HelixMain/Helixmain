@@ -130,7 +130,7 @@ fn refund_escalates_approve_releases_with_receipt() {
 
     // Must land in the hold queue.
     let hold_id = match resp {
-        SidecarResponse::Held { hold_id } => hold_id,
+        SidecarResponse::Held { hold_id, .. } => hold_id,
         other => panic!("expected Held, got {other:?}"),
     };
 

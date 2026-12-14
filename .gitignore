@@ -48,3 +48,6 @@ dna-foundry/api/data/cards/dna_*.json
 # generated test artifacts
 dna-foundry/api/test/out/
 .venv-contracts/
+
+# MCP execution ledger (runtime, one JSON line per call)
+dna-foundry/mcp/data/

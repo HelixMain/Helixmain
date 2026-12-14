@@ -14,13 +14,13 @@ and fails the test, rather than looking harmless by accident.
 
 | server | tools | read-only | consequential | what it is |
 | --- | --- | --- | --- | --- |
-| `helix-mcp` | 15 | 4 | 11 | the platform surface (API tools + the seven dna.* foundry tools) |
+| `helix-mcp` | 16 | 5 | 11 | the platform surface (API tools + the seven dna.* foundry tools) |
 | `spark-gate-mcp` | 1 | 0 | 1 | the SparkGatekeeper gate shim |
-| **total** | **16** | **4** | **12** | |
+| **total** | **17** | **5** | **12** | |
 
-The checklist's counts are corrected here: `helix-mcp` claims 27, serves 15; `spark-gate-mcp` claims 13, serves 1. These are the numbers the servers answer with, which is why the list is generated.
+The checklist's counts are corrected here: `helix-mcp` claims 27, serves 16; `spark-gate-mcp` claims 13, serves 1. These are the numbers the servers answer with, which is why the list is generated.
 
-## `helix-mcp` (15 tools)
+## `helix-mcp` (16 tools)
 
 | tool | purpose | input keys | required | effect |
 | --- | --- | --- | --- | --- |
@@ -38,6 +38,7 @@ The checklist's counts are corrected here: `helix-mcp` claims 27, serves 15; `sp
 | `dna_propose_change` | Propose a governed mutation to a DNA card (field, old, new, evidence, confidence). | `card_id`, `field`, `old`, `new`, `evidence`, `confidence` | `card_id`, `field`, `old`, `new` | **consequential** |
 | `dna_decide_proposal` | Approve or deny a pending proposal. | `proposal_id`, `decision`, `decided_by` | `proposal_id`, `decision` | **consequential** |
 | `dna_sense` | Tiered, cost-efficient re-crawl: Tier-0 change detection, Tier-1 heuristic triage, Tier-2 targeted extraction emitting dna_prop… | `organization_id`, `force` | `organization_id` | **consequential** |
+| `history_list` | Read the tool-call ledger (READ-ONLY): one row per MCP call with tool, outcome (allowed/refused/failed), a stable reason code,… | `limit`, `tool`, `outcome`, `before_seq` | — | read-only |
 | `directory_search` | Search every business card in the directory (READ-ONLY). | `query` | `query` | read-only |
 
 ## `spark-gate-mcp` (1 tools)

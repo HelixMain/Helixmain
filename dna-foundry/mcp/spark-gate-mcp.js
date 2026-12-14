@@ -31,6 +31,7 @@
 "use strict";
 
 const fs = require("fs");
+const execHistory = require("./execution-history");
 
 const INVOKE_URL = process.env.SPARK_INVOKE_URL || "http://127.0.0.1:9100/invoke";
 const SERVER_NAME = "spark-gate-mcp";
@@ -131,6 +132,7 @@ async function callSidecar(req) {
     return {
       isError: true,
       verdict: "unreachable",
+      httpStatus: 0,
       body: { error: `hold queue unreachable at ${INVOKE_URL}: ${e.message}` },
     };
   }
@@ -152,6 +154,7 @@ async function callSidecar(req) {
     // "error"/"unreachable" (503, 5xx, transport) are failures.
     isError: verdict === "error" || verdict === "unreachable",
     verdict,
+    httpStatus: res.status,
     body,
   };
 }
@@ -203,11 +206,34 @@ async function handle(msg) {
 
     case "tools/call": {
       const name = params?.name;
+      const args = params?.arguments || {};
+      const started = Date.now();
+      const note = (outcome, reasonCode, reason, extra = {}) => {
+        const written = execHistory.record({
+          server: SERVER_NAME,
+          tool: name ?? null,
+          args,
+          outcome,
+          reasonCode,
+          reason,
+          session: args.session_id || null,
+          actionId: extra.actionId || args.action_id || null,
+          receiptRef: extra.receiptRef || null,
+          httpStatus: extra.httpStatus,
+          durationMs: Date.now() - started,
+        });
+        if (!written.ok) {
+          process.stderr.write(
+            `spark-gate-mcp: execution history write failed: ${written.error}\n`
+          );
+        }
+      };
       if (name !== TOOL.name) {
+        note("refused", "unknown_tool", "no such tool is served here");
         return rpcError(id, -32602, `unknown tool: ${name}`);
       }
-      const args = params?.arguments || {};
       if (!args.kind) {
+        note("refused", "missing_required", "missing required: kind");
         return rpcResult(id, {
           content: [{ type: "text", text: JSON.stringify({ error: "kind is required" }) }],
           isError: true,
@@ -227,6 +253,27 @@ async function handle(msg) {
       if (req.action_id == null) delete req.action_id;
 
       const out = await callSidecar(req);
+      // The gatekeeper ledger already records every answered /invoke (200 allowed,
+      // 202 held, 403 denied), so recording those here would make one call look
+      // like two. Only a failure the gate never saw belongs to this ledger.
+      if (out.verdict !== "allowed" && out.verdict !== "held" && out.verdict !== "denied") {
+        const code =
+          out.verdict === "unreachable"
+            ? "gatekeeper_unreachable"
+            : out.httpStatus === 503
+              ? "gatekeeper_unavailable"
+              : "gatekeeper_error";
+        const reason =
+          code === "gatekeeper_unreachable"
+            ? "the SparkGatekeeper could not be reached"
+            : code === "gatekeeper_unavailable"
+              ? "the SparkGatekeeper has no policy loaded, so it refused to judge"
+              : "the SparkGatekeeper returned an error instead of a verdict";
+        note("failed", code, reason, {
+          httpStatus: out.httpStatus,
+          receiptRef: out.body?.hold_id || out.body?.receipt?.id || null,
+        });
+      }
       return rpcResult(id, {
         content: [
           {

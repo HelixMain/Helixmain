@@ -50,9 +50,21 @@ function mockSidecar(status, body) {
 
 /** Spawn the shim, send `messages`, resolve with their responses (by id). */
 function driveShim(env, messages) {
+  // Never write the repo's default ledger from a test: give every run its own file
+  // unless the test asks for a specific one to inspect.
+  const ownsHistory = !env.HELIX_EXECUTION_HISTORY;
+  const historyFile =
+    env.HELIX_EXECUTION_HISTORY ||
+    path.join(
+      os.tmpdir(),
+      `spark-hist-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.jsonl`
+    );
+  const cleanup = () => {
+    if (ownsHistory) fs.rmSync(historyFile, { force: true });
+  };
   return new Promise((resolve, reject) => {
     const proc = spawn(process.execPath, [SHIM], {
-      env: { ...process.env, ...env },
+      env: { ...process.env, ...env, HELIX_EXECUTION_HISTORY: historyFile },
       stdio: ["pipe", "pipe", "pipe"],
     });
     const out = [];
@@ -66,13 +78,18 @@ function driveShim(env, messages) {
         if (line) out.push(JSON.parse(line));
         if (out.length === messages.length) {
           proc.kill();
+          cleanup();
           resolve(out);
         }
       }
     });
-    proc.on("error", reject);
+    proc.on("error", (e) => {
+      cleanup();
+      reject(e);
+    });
     setTimeout(() => {
       proc.kill();
+      cleanup();
       resolve(out);
     }, 8000);
     for (const m of messages) proc.stdin.write(JSON.stringify(m) + "\n");
@@ -275,4 +292,91 @@ test("without SPARK_CARD, no resources are advertised and reads 400", async () =
   assert.equal(init.result.capabilities.resources, undefined);
   assert.deepEqual(list.result.resources, []);
   assert.equal(read.error.code, -32602);
+});
+
+// ── the ledger: one call, one row, and no double count ─────────────────────
+
+function histFile() {
+  return path.join(
+    os.tmpdir(),
+    `spark-hist-read-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.jsonl`
+  );
+}
+
+function readHist(file) {
+  if (!fs.existsSync(file)) return [];
+  return fs
+    .readFileSync(file, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((l) => JSON.parse(l));
+}
+
+test("an answered verdict is recorded by the gatekeeper, not a second time here", async () => {
+  const file = histFile();
+  const side = await mockSidecar(200, { status: "allowed", action_id: "a1" });
+  await driveShim({ SPARK_INVOKE_URL: side.url, HELIX_EXECUTION_HISTORY: file }, [
+    {
+      jsonrpc: "2.0",
+      id: 20,
+      method: "tools/call",
+      params: { name: "invoke", arguments: { kind: "birth", tool: "kb.search" } },
+    },
+  ]);
+  assert.deepEqual(readHist(file), [], "the gatekeeper ledger owns an answered /invoke");
+  fs.rmSync(file, { force: true });
+  await side.close();
+});
+
+test("an unreachable gatekeeper is recorded once as a failed call", async () => {
+  const file = histFile();
+  await driveShim({ SPARK_INVOKE_URL: "http://127.0.0.1:1/invoke", HELIX_EXECUTION_HISTORY: file }, [
+    {
+      jsonrpc: "2.0",
+      id: 21,
+      method: "tools/call",
+      params: { name: "invoke", arguments: { kind: "birth", tool: "kb.search" } },
+    },
+  ]);
+  const rows = readHist(file);
+  assert.equal(rows.length, 1, "one dispatch, one row");
+  assert.equal(rows[0].outcome, "failed");
+  assert.equal(rows[0].reason_code, "gatekeeper_unreachable");
+  assert.equal(rows[0].tool, "invoke");
+  fs.rmSync(file, { force: true });
+});
+
+test("a gatekeeper with no policy is recorded as unavailable, not as a verdict", async () => {
+  const file = histFile();
+  const side = await mockSidecar(503, { error: "no card policy loaded" });
+  await driveShim({ SPARK_INVOKE_URL: side.url, HELIX_EXECUTION_HISTORY: file }, [
+    {
+      jsonrpc: "2.0",
+      id: 22,
+      method: "tools/call",
+      params: { name: "invoke", arguments: { kind: "birth", tool: "kb.search" } },
+    },
+  ]);
+  const rows = readHist(file);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].outcome, "failed");
+  assert.equal(rows[0].reason_code, "gatekeeper_unavailable");
+  assert.equal(rows[0].http_status, 503);
+  fs.rmSync(file, { force: true });
+  await side.close();
+});
+
+test("a call refused before the sidecar is still recorded once", async () => {
+  const file = histFile();
+  const side = await mockSidecar(200, { status: "allowed" });
+  await driveShim({ SPARK_INVOKE_URL: side.url, HELIX_EXECUTION_HISTORY: file }, [
+    { jsonrpc: "2.0", id: 23, method: "tools/call", params: { name: "invoke", arguments: {} } },
+  ]);
+  const rows = readHist(file);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].outcome, "refused");
+  assert.equal(rows[0].reason_code, "missing_required");
+  assert.equal(side.state.last, null, "nothing reached the sidecar");
+  fs.rmSync(file, { force: true });
+  await side.close();
 });

@@ -297,33 +297,34 @@ impl HoldQueue {
             .transpose()
     }
 
+    /// Return one held operation by id, whatever its status. Used by the history
+    /// surface after an approval or denial: a decided hold is no longer `pending`,
+    /// so `pending()` cannot find it, but its identity still belongs in the ledger.
+    pub fn get_hold(&self, hold_id: &str) -> rusqlite::Result<Option<HeldOperation>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, card_id, card_version, acting_hash, org_id, action_id, action_json,
+                    trail_json, proposed_at, expires_at, status
+             FROM held_operations WHERE id = ?1",
+        )?;
+        let mut rows = stmt.query(params![hold_id])?;
+        match rows.next()? {
+            Some(row) => Ok(Some(map_held_row(row)?)),
+            None => Ok(None),
+        }
+    }
+
     /// Return all pending operations (for the TS approval surface to display).
     /// If `org_id` is Some, only returns holds for that org.
     pub fn pending(&self, org_id: Option<&str>) -> rusqlite::Result<Vec<HeldOperation>> {
         let conn = self.conn.lock().unwrap();
-        let map_row = |row: &rusqlite::Row| {
-            Ok(HeldOperation {
-                id: row.get(0)?,
-                card_id: row.get(1)?,
-                card_version: row.get(2)?,
-                acting_hash: row.get(3)?,
-                org_id: row.get(4)?,
-                action_id: row.get(5)?,
-                action_json: row.get(6)?,
-                trail_json: row.get(7)?,
-                proposed_at: row.get::<_, String>(8)?.parse().unwrap_or_else(|_| Utc::now()),
-                expires_at: row.get::<_, String>(9)?.parse().unwrap_or_else(|_| Utc::now()),
-                status: serde_json::from_str(&format!(r#""{}""#, row.get::<_, String>(10)?))
-                    .unwrap_or(HoldStatus::Pending),
-            })
-        };
         if let Some(oid) = org_id {
             let mut stmt = conn.prepare(
                 "SELECT id, card_id, card_version, acting_hash, org_id, action_id, action_json,
                         trail_json, proposed_at, expires_at, status
                  FROM held_operations WHERE status = 'pending' AND org_id = ?1 ORDER BY proposed_at ASC",
             )?;
-            let rows = stmt.query_map(params![oid], map_row)?;
+            let rows = stmt.query_map(params![oid], map_held_row)?;
             rows.collect()
         } else {
             let mut stmt = conn.prepare(
@@ -331,10 +332,27 @@ impl HoldQueue {
                         trail_json, proposed_at, expires_at, status
                  FROM held_operations WHERE status = 'pending' ORDER BY proposed_at ASC",
             )?;
-            let rows = stmt.query_map([], map_row)?;
+            let rows = stmt.query_map([], map_held_row)?;
             rows.collect()
         }
     }
+}
+
+fn map_held_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<HeldOperation> {
+    Ok(HeldOperation {
+        id: row.get(0)?,
+        card_id: row.get(1)?,
+        card_version: row.get(2)?,
+        acting_hash: row.get(3)?,
+        org_id: row.get(4)?,
+        action_id: row.get(5)?,
+        action_json: row.get(6)?,
+        trail_json: row.get(7)?,
+        proposed_at: row.get::<_, String>(8)?.parse().unwrap_or_else(|_| Utc::now()),
+        expires_at: row.get::<_, String>(9)?.parse().unwrap_or_else(|_| Utc::now()),
+        status: serde_json::from_str(&format!(r#""{}""#, row.get::<_, String>(10)?))
+            .unwrap_or(HoldStatus::Pending),
+    })
 }
 
 #[cfg(test)]

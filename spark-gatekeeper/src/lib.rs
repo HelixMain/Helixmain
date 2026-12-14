@@ -1,4 +1,5 @@
 pub mod api;
+pub mod execution_history;
 pub mod gates;
 pub mod hold_queue;
 pub mod permissions;
@@ -19,8 +20,9 @@ pub async fn serve(
     rp_id: &str,
     rp_origin: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let state = Arc::new(api::AppState::new(gatekeeper, rp_id, rp_origin)?);
-    run(addr, state).await
+    let mut state = api::AppState::new(gatekeeper, rp_id, rp_origin)?;
+    state.history = Arc::new(crate::execution_history::ExecutionHistory::from_env()?);
+    run(addr, Arc::new(state)).await
 }
 
 /// Like [`serve`], but with a card policy loaded so `POST /invoke` can run the
@@ -33,10 +35,11 @@ pub async fn serve_with_policy(
     policy: api::LoadedPolicy,
     tool_bus_url: String,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let state = Arc::new(api::AppState::with_policy(
+    let mut state = api::AppState::with_policy(
         gatekeeper, rp_id, rp_origin, policy, tool_bus_url,
-    )?);
-    run(addr, state).await
+    )?;
+    state.history = Arc::new(crate::execution_history::ExecutionHistory::from_env()?);
+    run(addr, Arc::new(state)).await
 }
 
 async fn run(

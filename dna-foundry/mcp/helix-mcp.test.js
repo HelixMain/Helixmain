@@ -93,6 +93,7 @@ test("tools/list exposes the platform, foundry, and hierarchy tools", async () =
         "dna_get",
         "dna_propose_change",
         "dna_sense",
+        "history_list",
         "leads_discover",
         "site_publish",
         "voice_call",

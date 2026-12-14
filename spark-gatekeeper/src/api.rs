@@ -14,6 +14,8 @@
 /// before calling HoldQueue::approve(). Minting the receipt is atomic with approval.
 /// Anyone who can POST to /held/:id/approve must first win a WebAuthn ceremony
 /// against a registered passkey — there is no other code path to approval.
+use crate::execution_history::{ExecutionHistory, HistoryQuery, NewEntry, OUTCOMES};
+use crate::hold_queue::HeldOperation;
 use crate::permissions::{self, Permission, ToolCatalogue, ToolPolicy};
 use crate::receipt_signer::ReceiptSigner;
 use crate::sidecar::{self, SidecarResponse};
@@ -32,6 +34,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 use tower_http::cors::CorsLayer;
 use url::Url;
@@ -68,6 +71,13 @@ pub struct AppState {
     /// Short-lived registration states: user_id → PasskeyRegistration.
     /// Populated by /setup/challenge, consumed by /setup/finish.
     reg_states: Mutex<HashMap<String, PasskeyRegistration>>,
+    /// The append-only ledger every judged call is written to. Readable over
+    /// `GET /execution-history`; there is no route that writes it.
+    pub history: Arc<ExecutionHistory>,
+    /// How long one forward to the tool bus may take before it is reported as
+    /// `downstream_timeout`. There is exactly one attempt: retries belong to the
+    /// caller, so the gate never re-executes a consequential tool on its own.
+    pub forward_timeout: Duration,
 }
 
 impl AppState {
@@ -84,7 +94,20 @@ impl AppState {
             tool_bus_url: String::new(),
             auth_states: Mutex::new(HashMap::new()),
             reg_states: Mutex::new(HashMap::new()),
+            // Tests and `serve` replace this: `serve*` opens `SPARK_HISTORY_DB`.
+            history: Arc::new(ExecutionHistory::in_memory().expect("in-memory history")),
+            forward_timeout: Duration::from_secs(3),
         })
+    }
+
+    /// Append to the ledger. A ledger failure is reported on stderr and never
+    /// changes the verdict: the gate already decided, and turning a storage error
+    /// into a different verdict would make the answer depend on disk health.
+    /// `docs/execution-history.md` names this as a limit rather than hiding it.
+    pub fn record(&self, entry: NewEntry) {
+        if let Err(e) = self.history.record(entry) {
+            eprintln!("execution history: append failed: {e}");
+        }
     }
 
     /// Like [`AppState::new`], but with a card policy loaded, enabling `/invoke`.
@@ -186,6 +209,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/held", get(list_held))
         .route("/held/:id", get(get_held))
         .route("/receipts/:id", get(get_receipt))
+        .route("/execution-history", get(execution_history))
         .route("/setup/challenge", post(setup_challenge))
         .route("/setup/finish", post(setup_finish))
         .route("/held/:id/challenge", post(held_challenge))
@@ -233,6 +257,10 @@ async fn invoke(
         initiated_at: Utc::now(),
     };
     let action_id = action.id.clone();
+    // One id for one dispatch. A caller that retries sends a second request and gets
+    // a second id, which is how the ledger distinguishes a replay from a retry that
+    // actually happened. The gate itself never retries.
+    let dispatch_id = Uuid::new_v4().to_string();
 
     let ctx = GateContext {
         card: policy.card.clone(),
@@ -240,6 +268,17 @@ async fn invoke(
         tool_allowlist: policy.tool_allowlist.clone(),
         session: req.session,
         action,
+    };
+
+    // The row every branch starts from: identifiers only, never card content or
+    // payload. Each branch fills in its own outcome and reason.
+    let base = || {
+        NewEntry::new(action_id.clone(), "", "", "")
+            .tool(ctx.action.tool.clone())
+            .acting_hash(NewEntry::maybe(Some(ctx.action.acting_hash.clone())))
+            .session_id(NewEntry::maybe(Some(ctx.action.session_id.clone())))
+            .org_id(NewEntry::maybe(Some(policy.card.organization_id.clone())))
+            .dispatch_id(Some(dispatch_id.clone()))
     };
 
     // Permission scope first: does this tool exist, and was this card granted it?
@@ -256,11 +295,18 @@ async fn invoke(
             tool,
         );
         if let Permission::Denied(receipt) = decision {
+            let mut entry = base();
+            entry.outcome = "refused".into();
+            entry.reason_code = receipt.code.to_lowercase();
+            entry.reason = receipt.reason.clone();
+            entry.receipt_ref = Some(receipt.receipt_id.clone());
+            state.record(entry);
             return Ok((
                 StatusCode::FORBIDDEN,
                 Json(serde_json::json!({
                     "status": "denied",
                     "action_id": action_id,
+                    "dispatch_id": dispatch_id,
                     "reason": "permission",
                     "permission_receipt": receipt,
                 })),
@@ -271,37 +317,97 @@ async fn invoke(
 
     match sidecar::dispatch(&state.gatekeeper, &ctx) {
         SidecarResponse::Forwarded { body } => {
-            let outcome = forward_to_tool_bus(&state.tool_bus_url, &body).await;
+            let forwarded =
+                forward_to_tool_bus(&state.tool_bus_url, &body, state.forward_timeout).await;
+            let (outcome, code, reason) = match &forwarded.failure {
+                None => (
+                    "allowed",
+                    "tool_bus_ok".to_string(),
+                    format!(
+                        "the tool bus answered with status {}",
+                        forwarded.status.unwrap_or(0)
+                    ),
+                ),
+                Some(f) => ("failed", f.code.clone(), f.message.clone()),
+            };
+            let mut entry = base();
+            entry.outcome = outcome.into();
+            entry.reason_code = code;
+            entry.reason = reason;
+            state.record(entry);
+
             Ok((
                 StatusCode::OK,
                 Json(serde_json::json!({
                     "status": "allowed",
                     "action_id": action_id,
+                    "dispatch_id": dispatch_id,
                     "tool_bus": state.tool_bus_url,
-                    "forwarded": outcome.is_ok(),
-                    "forward_error": outcome.err(),
+                    "forwarded": forwarded.failure.is_none(),
+                    "forward_status": forwarded.status,
+                    "failure": forwarded.failure,
                 })),
             )
                 .into_response())
         }
-        SidecarResponse::Held { hold_id } => Ok((
-            StatusCode::ACCEPTED,
-            Json(serde_json::json!({
-                "status": "held",
-                "action_id": action_id,
-                "hold_id": hold_id,
-            })),
-        )
-            .into_response()),
+        SidecarResponse::Held { hold_id, reason } => {
+            let mut entry = base();
+            entry.outcome = "held".into();
+            entry.reason_code = "escalated".into();
+            entry.reason = reason;
+            entry.hold_ref = Some(hold_id.clone());
+            state.record(entry);
+            Ok((
+                StatusCode::ACCEPTED,
+                Json(serde_json::json!({
+                    "status": "held",
+                    "action_id": action_id,
+                    "dispatch_id": dispatch_id,
+                    "hold_id": hold_id,
+                })),
+            )
+                .into_response())
+        }
         SidecarResponse::Denied { receipt_json } => {
             let receipt =
                 serde_json::from_str(&receipt_json).unwrap_or(serde_json::Value::Null);
+            let mut entry = base();
+            entry.outcome = "refused".into();
+            entry.reason_code = "gate_denied".into();
+            entry.reason = receipt
+                .pointer("/final_verdict/Deny/reason")
+                .and_then(|v| v.as_str())
+                .unwrap_or("the gates denied the action")
+                .to_string();
+            entry.receipt_ref = receipt
+                .get("id")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            state.record(entry);
             Ok((
                 StatusCode::FORBIDDEN,
                 Json(serde_json::json!({
                     "status": "denied",
                     "action_id": action_id,
+                    "dispatch_id": dispatch_id,
                     "receipt": receipt,
+                })),
+            )
+                .into_response())
+        }
+        SidecarResponse::Failed { reason_code, reason } => {
+            let mut entry = base();
+            entry.outcome = "failed".into();
+            entry.reason_code = reason_code.clone();
+            entry.reason = reason.clone();
+            state.record(entry);
+            Ok((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({
+                    "status": "failed",
+                    "action_id": action_id,
+                    "dispatch_id": dispatch_id,
+                    "failure": { "code": reason_code, "message": reason },
                 })),
             )
                 .into_response())
@@ -309,28 +415,136 @@ async fn invoke(
     }
 }
 
+/// What one forward attempt produced. Deliberately not `Result<(), String>`: a
+/// generic error cannot tell an operator whether the bus was down, slow, or answered
+/// something that was not HTTP, and those need different responses.
+#[derive(Debug, Clone, Serialize)]
+pub struct ForwardFailure {
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ForwardResult {
+    pub status: Option<u16>,
+    pub failure: Option<ForwardFailure>,
+}
+
+impl ForwardResult {
+    fn failed(code: &str, message: impl Into<String>) -> Self {
+        Self {
+            status: None,
+            failure: Some(ForwardFailure {
+                code: code.to_string(),
+                message: message.into(),
+            }),
+        }
+    }
+}
+
 /// Best-effort forward of an allowed action to the MCP tool bus.
 ///
-/// An `allow` verdict stands even when the bus is unreachable — the forward
-/// result is reported, never fatal. Empty `bus` means no bus is configured.
-async fn forward_to_tool_bus(bus: &str, body: &str) -> Result<(), String> {
-    use tokio::io::AsyncWriteExt;
+/// Exactly one attempt, bounded by `timeout`. Retries are the caller's decision:
+/// this process cannot know whether a timeout means "never ran" or "ran and the
+/// answer was lost", and a silent second execution of a consequential tool is worse
+/// than a named failure. The ledger records `attempt: 1` and one dispatch id per
+/// request, which is the proof that a failure was not retried behind the caller's back.
+async fn forward_to_tool_bus(bus: &str, body: &str, timeout: Duration) -> ForwardResult {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     if bus.is_empty() {
-        return Err("no tool bus configured (TOOL_BUS_URL unset)".into());
+        return ForwardResult::failed(
+            "no_tool_bus",
+            "no tool bus configured (TOOL_BUS_URL unset), so the allowed action did not run",
+        );
     }
     let hostport = bus.trim_start_matches("http://").trim_end_matches('/');
-    let mut stream = tokio::net::TcpStream::connect(hostport)
-        .await
-        .map_err(|e| format!("connect {hostport}: {e}"))?;
+    let mut stream = match tokio::time::timeout(timeout, tokio::net::TcpStream::connect(hostport)).await {
+        Err(_) => {
+            return ForwardResult::failed(
+                "downstream_timeout",
+                format!("connecting to {hostport} exceeded {} ms", timeout.as_millis()),
+            )
+        }
+        Ok(Err(e)) => {
+            return ForwardResult::failed(
+                "downstream_unreachable",
+                format!("cannot connect to {hostport}: {e}"),
+            )
+        }
+        Ok(Ok(s)) => s,
+    };
     let req = format!(
         "POST /invoke HTTP/1.1\r\nHost: {hostport}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
-    stream
-        .write_all(req.as_bytes())
-        .await
-        .map_err(|e| format!("write: {e}"))?;
-    Ok(())
+    match tokio::time::timeout(timeout, stream.write_all(req.as_bytes())).await {
+        Err(_) => {
+            return ForwardResult::failed(
+                "downstream_timeout",
+                format!("writing to {hostport} exceeded {} ms", timeout.as_millis()),
+            )
+        }
+        Ok(Err(e)) => {
+            return ForwardResult::failed(
+                "downstream_write_failed",
+                format!("the connection to {hostport} failed while writing: {e}"),
+            )
+        }
+        Ok(Ok(())) => {}
+    }
+
+    // Read until the header block ends. A body is not required: a 204 is a valid
+    // answer, and this layer does not reinterpret the bus's payload.
+    let read = async {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 2048];
+        loop {
+            let n = stream.read(&mut chunk).await?;
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.len() > 64 * 1024 {
+                break;
+            }
+        }
+        Ok::<Vec<u8>, std::io::Error>(buf)
+    };
+    let head = match tokio::time::timeout(timeout, read).await {
+        Err(_) => {
+            return ForwardResult::failed(
+                "downstream_timeout",
+                format!("the tool bus did not answer within {} ms", timeout.as_millis()),
+            )
+        }
+        Ok(Err(e)) => {
+            return ForwardResult::failed(
+                "downstream_unreachable",
+                format!("the connection to {hostport} failed while reading: {e}"),
+            )
+        }
+        Ok(Ok(buf)) => buf,
+    };
+
+    let text = String::from_utf8_lossy(&head);
+    let status_line = text.lines().next().unwrap_or("");
+    let mut parts = status_line.split_whitespace();
+    let protocol = parts.next().unwrap_or("");
+    let code = parts.next().and_then(|s| s.parse::<u16>().ok());
+    match (protocol.starts_with("HTTP/"), code) {
+        (true, Some(code)) if (200..300).contains(&code) => ForwardResult {
+            status: Some(code),
+            failure: None,
+        },
+        (true, Some(code)) => ForwardResult::failed(
+            "downstream_error_status",
+            format!("the tool bus answered with status {code}"),
+        ),
+        _ => ForwardResult::failed(
+            "downstream_malformed_result",
+            "the tool bus answer had no HTTP status line",
+        ),
+    }
 }
 
 #[derive(Deserialize)]
@@ -463,7 +677,9 @@ async fn held_approve(
     let parent_receipt_hash = parent.as_ref().map(|(_, h)| h.clone());
     let previous_receipt_id = parent.map(|(id, _)| id);
 
-    // Approve and mint the base receipt.
+    // Approve and mint the base receipt. Read the hold first: once approved it is no
+    // longer pending, and its identity still belongs in the ledger.
+    let hold = state.gatekeeper.hold_queue.get_hold(&hold_id)?;
     let receipt = state
         .gatekeeper
         .hold_queue
@@ -481,6 +697,17 @@ async fn held_approve(
         governance_receipt.parent_receipt_hash.as_deref(),
         previous_receipt_id.as_deref(),
     )?;
+
+    if let Some(h) = &hold {
+        let mut entry = history_for_hold(
+            h,
+            "allowed",
+            "hold_approved",
+            "a person approved the held action",
+        );
+        entry.receipt_ref = Some(governance_receipt.id.clone());
+        state.record(entry);
+    }
 
     Ok(Json(governance_receipt))
 }
@@ -500,6 +727,48 @@ async fn get_receipt(
     Ok(Json(receipt))
 }
 
+#[derive(Deserialize)]
+pub struct HistoryPageQuery {
+    pub limit: Option<usize>,
+    /// Exclusive: return rows with `seq` below this. Pass the last `seq` you saw.
+    pub before: Option<i64>,
+    pub tool: Option<String>,
+    pub outcome: Option<String>,
+}
+
+/// GET /execution-history — the append-only ledger, newest first.
+///
+/// Read-only by construction: no route writes here, and the store refuses UPDATE
+/// and DELETE. Rows carry identifiers and named reasons, never Card content or
+/// payloads, so this page is safe to show an operator without a second redaction
+/// pass.
+async fn execution_history(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<HistoryPageQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    if let Some(outcome) = &q.outcome {
+        if !OUTCOMES.contains(&outcome.as_str()) {
+            return Err(ApiError::BadRequest(format!(
+                "unknown outcome '{outcome}': expected one of {}",
+                OUTCOMES.join(", ")
+            )));
+        }
+    }
+    let entries = state.history.list(&HistoryQuery {
+        limit: q.limit,
+        before_seq: q.before,
+        tool: q.tool,
+        outcome: q.outcome,
+    })?;
+    let latest_seq = state.history.latest_seq()?;
+    Ok(Json(serde_json::json!({
+        "entries": entries,
+        "count": entries.len(),
+        "latest_seq": latest_seq,
+        "order": "seq_desc",
+    })))
+}
+
 /// Deny a held operation. No ceremony required — denying is the safe path.
 async fn held_deny(
     State(state): State<Arc<AppState>>,
@@ -507,8 +776,37 @@ async fn held_deny(
 ) -> Result<impl IntoResponse, ApiError> {
     let denied = state.gatekeeper.hold_queue.deny(&hold_id)?;
     if denied {
+        // A replay lands in the `else` branch (the hold is no longer pending) and
+        // records nothing new: one decision, one row.
+        if let Some(h) = state.gatekeeper.hold_queue.get_hold(&hold_id)? {
+            state.record(history_for_hold(
+                &h,
+                "refused",
+                "hold_denied",
+                "a person denied the held action",
+            ));
+        }
         Ok(Json(DenyResponse { denied: true }))
     } else {
         Err(ApiError::NotFound)
     }
+}
+
+/// Ledger row for a hold decision, built from the stored hold rather than the
+/// request body: a caller cannot describe itself into the record.
+fn history_for_hold(
+    hold: &HeldOperation,
+    outcome: &str,
+    reason_code: &str,
+    reason: &str,
+) -> NewEntry {
+    let action: Option<Action> = serde_json::from_str(&hold.action_json).ok();
+    NewEntry::new(hold.action_id.clone(), outcome, reason_code, reason)
+        .tool(action.as_ref().and_then(|a| a.tool.clone()))
+        .acting_hash(NewEntry::maybe(Some(hold.acting_hash.clone())))
+        .session_id(NewEntry::maybe(
+            action.as_ref().map(|a| a.session_id.clone()),
+        ))
+        .org_id(NewEntry::maybe(Some(hold.org_id.clone())))
+        .hold_ref(Some(hold.id.clone()))
 }

@@ -35,10 +35,15 @@ impl Default for SidecarConfig {
 pub enum SidecarResponse {
     /// Gate passed: the tool bus response body.
     Forwarded { body: String },
-    /// Escalated: enqueued, waiting for human approval.
-    Held { hold_id: String },
+    /// Escalated: enqueued, waiting for human approval. `reason` is the gate's own
+    /// sentence, carried so the ledger can name why a person is being asked.
+    Held { hold_id: String, reason: String },
     /// Denied: the full denial receipt as JSON.
     Denied { receipt_json: String },
+    /// The gate said allow, but the escalation could not be stored. This is a
+    /// failure, not a hold: reporting it as `Held` with a fake id would put a call
+    /// nobody can approve into the approval surface's shape.
+    Failed { reason_code: String, reason: String },
 }
 
 /// Core dispatch logic, separated from HTTP so it's unit-testable.
@@ -54,13 +59,13 @@ pub fn dispatch(gatekeeper: &SparkGatekeeper, ctx: &GateContext) -> SidecarRespo
                 body: format!(r#"{{"status":"forwarded","action_id":"{}"}}"#, ctx.action.id),
             }
         }
-        Verdict::Escalate { .. } => {
-            let hold_id = gatekeeper
-                .hold_queue
-                .enqueue(ctx, &result)
-                .unwrap_or_else(|e| format!("hold_queue_error:{e}"));
-            SidecarResponse::Held { hold_id }
-        }
+        Verdict::Escalate { reason } => match gatekeeper.hold_queue.enqueue(ctx, &result) {
+            Ok(hold_id) => SidecarResponse::Held { hold_id, reason: reason.clone() },
+            Err(e) => SidecarResponse::Failed {
+                reason_code: "hold_queue_error".into(),
+                reason: format!("the hold queue could not store the escalation: {e}"),
+            },
+        },
         Verdict::Deny { .. } => {
             let receipt = gatekeeper.mint_receipt(ctx, &result, None);
             let receipt_json = serde_json::to_string(&receipt).unwrap_or_default();

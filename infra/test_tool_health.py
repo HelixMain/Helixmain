@@ -141,7 +141,7 @@ class StackReportTests(unittest.TestCase):
         self.assertTrue(report["ok"])
         self.assertIn("tools", report)
         self.assertIn("providers", report)
-        self.assertEqual(report["tools"]["counts"]["ok"], 16)
+        self.assertEqual(report["tools"]["counts"]["ok"], 17)
         self.assertTrue(report["providers"]["ok"])
         self.assertTrue(report["tools"]["complete"])
         # The default registry's local adapters (e.g. a local image model) have no
@@ -175,7 +175,7 @@ class StackReportTests(unittest.TestCase):
 
 @unittest.skipIf(shutil.which("node") is None, "node is not installed here")
 class RealServerTests(unittest.TestCase):
-    """The real transport, against the real servers: 16 tools, all ok."""
+    """The real transport, against the real servers: 17 tools, all ok."""
 
     def test_the_servers_answer_and_every_declared_tool_is_ok(self):
         results = tool_health.probe_all()
@@ -184,7 +184,7 @@ class RealServerTests(unittest.TestCase):
         self.assertEqual(bad, [], f"unhealthy tools: {bad}")
         self.assertTrue(report["ok"])
         self.assertTrue(report["complete"])
-        self.assertEqual(report["counts"]["ok"], 16)
+        self.assertEqual(report["counts"]["ok"], 17)
 
 
 if __name__ == "__main__":

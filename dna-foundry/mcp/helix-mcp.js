@@ -72,6 +72,7 @@
 const fs = require("fs");
 const path = require("path");
 const { spawnSync } = require("child_process");
+const execHistory = require("./execution-history");
 
 const API_URL = (process.env.HELIX_API_URL || "http://127.0.0.1:3101").replace(/\/+$/, "");
 const KEY_ROOT = process.env.HELIX_CARD_ROOT || "/etc/helix/companies";
@@ -371,6 +372,33 @@ const TOOLS = [
         force: { type: "boolean", description: "ignore adaptive cadence" },
       },
       required: ["organization_id"],
+    },
+  },
+  {
+    name: "history_list",
+    description:
+      "Read the tool-call ledger (READ-ONLY): one row per MCP call with tool, outcome " +
+      "(allowed/refused/failed), a stable reason code, tenant/session identifiers, " +
+      "timestamp and receipt reference. Arguments are hashed, never stored, so no " +
+      "customer data or Card content appears here. The chain is verified on read; " +
+      "chain_ok=false means the file was edited or truncated after the fact.",
+    annotations: { readOnlyHint: true },
+    inputSchema: {
+      type: "object",
+      properties: {
+        limit: { type: "integer", description: "1-200, default 50" },
+        tool: { type: "string", description: "exact tool name filter" },
+        outcome: {
+          type: "string",
+          enum: ["allowed", "refused", "failed"],
+          description: "exact outcome filter",
+        },
+        before_seq: {
+          type: "integer",
+          description: "exclusive cursor: return rows older than this seq",
+        },
+      },
+      required: [],
     },
   },
   // ── hierarchy tools ─────────────────────────────────────────────────────────
@@ -775,6 +803,19 @@ const HANDLERS = {
   "dna_sense": (a) =>
     dnaRun("dna_sense", { organization_id: a.organization_id, force: a.force }),
 
+  // ── the ledger, read back through the same surface that writes it ──────────
+  "history_list": (a) => {
+    const page = execHistory.list({
+      limit: a.limit,
+      tool: a.tool,
+      outcome: a.outcome,
+      beforeSeq: a.before_seq,
+    });
+    // `file` is an operator path, not part of the agent-facing result.
+    const { file, ...body } = page;
+    return { local: true, httpStatus: 200, body };
+  },
+
   // ── hierarchy tools ─────────────────────────────────────────────────────────
   "directory_search": (a) => directorySearch(a.query),
 };
@@ -796,6 +837,151 @@ const ALLOW = (process.env.HELIX_MCP_ALLOW || "")
   .map((s) => s.trim())
   .filter(Boolean);
 const VISIBLE_TOOLS = ALLOW.length ? TOOLS.filter((t) => ALLOW.includes(t.name)) : TOOLS;
+
+/** Run one tool call and report both the JSON-RPC reply and the ledger facts.
+ *  Kept in one place so a refusal cannot return a reply without an outcome, and
+ *  the recorded outcome cannot drift from what the caller was told. */
+async function runToolCall(id, params) {
+  const name = params?.name;
+  const args = params?.arguments || {};
+  const started = Date.now();
+  const meta = {
+    server: SERVER_NAME,
+    tool: name ?? null,
+    args,
+    outcome: "failed",
+    reasonCode: "internal_error",
+    reason: "the call did not complete",
+    tenant: args.companyId || args.organization_id || null,
+    session: args.session_id || null,
+    actionId: args.action_id || null,
+    receiptRef: null,
+    httpStatus: null,
+    durationMs: 0,
+  };
+  const finish = (reply, outcome, reasonCode, reason) => {
+    meta.outcome = outcome;
+    meta.reasonCode = reasonCode;
+    meta.reason = reason;
+    meta.durationMs = Date.now() - started;
+    return { reply, meta };
+  };
+
+  if (ALLOW.length && !ALLOW.includes(name)) {
+    return finish(
+      rpcError(id, -32602, `tool not granted in this instance: ${name}`),
+      "refused",
+      "tool_not_granted",
+      "this instance is not granted that tool"
+    );
+  }
+  const tool = TOOLS.find((t) => t.name === name);
+  const handler = HANDLERS[name];
+  if (!tool || !handler) {
+    return finish(
+      rpcError(id, -32602, `unknown tool: ${name}`),
+      "refused",
+      "unknown_tool",
+      "no such tool is served here"
+    );
+  }
+  const missing = (tool.inputSchema.required || []).filter((k) => args[k] === undefined);
+  if (missing.length) {
+    return finish(
+      rpcResult(id, {
+        content: [
+          { type: "text", text: JSON.stringify({ error: `missing required: ${missing.join(", ")}` }) },
+        ],
+        isError: true,
+      }),
+      "refused",
+      "missing_required",
+      `missing required: ${missing.join(", ")}`
+    );
+  }
+
+  let out;
+  try {
+    out = await handler(args);
+  } catch (e) {
+    return finish(
+      rpcError(id, -32603, String(e?.message || e)),
+      "failed",
+      "handler_failed",
+      "the handler threw before producing a result"
+    );
+  }
+
+  const local = !!out.local;
+  // A 2xx whose body could not be parsed is not a result. `fetchJSON` records that
+  // as `{raw}`; treating it as success would hand a caller a page of HTML or an
+  // error page labelled as data.
+  const malformed =
+    !local &&
+    out.httpStatus >= 200 &&
+    out.httpStatus < 300 &&
+    out.body &&
+    typeof out.body === "object" &&
+    !Array.isArray(out.body) &&
+    Object.keys(out.body).length === 1 &&
+    typeof out.body.raw === "string";
+  // Local tools (dna.*) never touch HTTP, so they carry no http_status and we do
+  // not invent one. Their success is the handler's own `ok`. Any 2xx is success: a
+  // proposal is a 202 ("recorded, not applied") and a created record is a 201.
+  const ok =
+    !malformed &&
+    (local
+      ? !!out.body && out.body.ok !== false
+      : out.httpStatus >= 200 && out.httpStatus < 300 && (!out.body || out.body.ok !== false));
+  const payload = local
+    ? Array.isArray(out.body)
+      ? { tool: name, result: out.body }
+      : { tool: name, ...(out.body ?? {}) }
+    : Array.isArray(out.body)
+      ? { tool: name, http_status: out.httpStatus, result: out.body }
+      : { tool: name, http_status: out.httpStatus, ...(out.body ?? {}) };
+  const reply = rpcResult(id, {
+    content: [{ type: "text", text: JSON.stringify(payload) }],
+    isError: !ok,
+  });
+
+  meta.httpStatus = local ? null : out.httpStatus;
+  meta.receiptRef =
+    out?.body?.hold_id || out?.body?.receipt?.id || out?.body?.receipt_id || null;
+  if (ok) return finish(reply, "allowed", "ok", "the tool completed");
+  const reasonCode = failureCode(out, malformed, local);
+  return finish(reply, "failed", reasonCode, failureSentence(reasonCode));
+}
+
+/** Name the failure rather than reporting "the tool failed". A caller reading the
+ *  ledger needs to tell "the API was down" from "the API was slow" from "the API
+ *  answered something unusable": only the first is worth retrying as-is. */
+function failureCode(out, malformed, local) {
+  if (malformed) return "downstream_malformed_result";
+  if (local) return "handler_failed";
+  if (!out.httpStatus) return "downstream_unreachable";
+  const text = `${out?.body?.error ?? ""}`;
+  if (/timeout|timed out|ETIMEDOUT/i.test(text)) return "downstream_timeout";
+  if (/missing|required|unknown action|must be|needs /i.test(text)) return "invalid_arguments";
+  return "downstream_error";
+}
+
+function failureSentence(code) {
+  switch (code) {
+    case "downstream_unreachable":
+      return "the platform API could not be reached";
+    case "downstream_timeout":
+      return "the platform API did not answer before the deadline";
+    case "downstream_malformed_result":
+      return "the platform API answered with something that was not a usable result";
+    case "invalid_arguments":
+      return "the request was refused before any downstream work: an argument was missing or invalid";
+    case "handler_failed":
+      return "the local handler failed before producing a result";
+    default:
+      return "the platform API returned an error";
+  }
+}
 
 async function handle(msg) {
   const { id, method, params } = msg;
@@ -819,42 +1005,15 @@ async function handle(msg) {
       return rpcResult(id, { tools: VISIBLE_TOOLS });
 
     case "tools/call": {
-      const name = params?.name;
-      if (ALLOW.length && !ALLOW.includes(name))
-        return rpcError(id, -32602, `tool not granted in this instance: ${name}`);
-      const handler = HANDLERS[name];
-      if (!handler) return rpcError(id, -32602, `unknown tool: ${name}`);
-
-      const missing = (TOOLS.find((t) => t.name === name).inputSchema.required || []).filter(
-        (k) => params?.arguments?.[k] === undefined
-      );
-      if (missing.length) {
-        return rpcResult(id, {
-          content: [{ type: "text", text: JSON.stringify({ error: `missing required: ${missing.join(", ")}` }) }],
-          isError: true,
-        });
+      const { reply, meta } = await runToolCall(id, params);
+      // The ledger is written after the answer is built, so a `history_list` call
+      // never includes itself. A write failure is reported on stderr and does not
+      // change the tool's answer: the work already happened or was already refused.
+      const written = execHistory.record(meta);
+      if (!written.ok) {
+        process.stderr.write(`helix-mcp: execution history write failed: ${written.error}\n`);
       }
-
-      const out = await handler(params?.arguments || {});
-      // Local tools (dna.*) never touch HTTP, so they carry no http_status and we
-      // do not invent one. Their success is the handler's own `ok`.
-      // NB: any 2xx is success — a proposal is a 202 ("recorded, not applied") and
-      // a created record is a 201. Only treating 200 as success made a legitimate
-      // 2xx look like an error. The exact status still travels in http_status.
-      const ok = out.local
-        ? !!out.body && out.body.ok !== false
-        : out.httpStatus >= 200 && out.httpStatus < 300 && (!out.body || out.body.ok !== false);
-      const payload = out.local
-        ? (Array.isArray(out.body)
-            ? { tool: name, result: out.body }
-            : { tool: name, ...(out.body ?? {}) })
-        : (Array.isArray(out.body)
-            ? { tool: name, http_status: out.httpStatus, result: out.body }
-            : { tool: name, http_status: out.httpStatus, ...(out.body ?? {}) });
-      return rpcResult(id, {
-        content: [{ type: "text", text: JSON.stringify(payload) }],
-        isError: !ok,
-      });
+      return reply;
     }
 
     default:
