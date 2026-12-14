@@ -111,6 +111,7 @@ import {
 } from "./services/channelGrants";
 import { generateImage, getCompanyImages } from "./services/imageGenerator";
 import { memorySection } from "./services/providerRegistry";
+import { assertEnvironmentBoot } from "./services/environment";
 import { loadToolCatalogue, ToolCatalogueError } from "./services/toolCatalogue";
 import {
   runBattleMode,
@@ -6854,6 +6855,10 @@ async function main() {
       message: err instanceof Error ? err.message : String(err),
     });
   });
+  // Environment (§14): refuse to boot on an unknown environment name or
+  // dev-only insecurity knobs in prod — named, before anything listens.
+  const environment = assertEnvironmentBoot();
+  app.log.info({ environment }, `helix api starting (environment=${environment})`);
   // Port is config, not code: the live box uses 3101, tests bind an ephemeral
   // port so a test run can never fight the dashboard for the real one.
   const port = Number(process.env.HELIX_PORT || 3101);
