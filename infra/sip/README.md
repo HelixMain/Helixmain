@@ -20,7 +20,7 @@ memory namespace and policy do not.
 | Piece | Status |
 | --- | --- |
 | `sip_endpoint.py` local proof endpoint (UDP SIP, loopback) | **Proven locally** by `infra/test_sip_endpoint.py`: OPTIONS→200, INVITE to mapped DID→200+SDP, ACK dialog, BYE→200, INVITE to unmapped DID→404, non-loopback bind refused. No external service involved. |
-| `freeswitch/sofia-internal.xml`, `freeswitch/dialplan-layer3.xml`, `helix-sip-gateway.service` | **Scaffold templates** (XML-validated only). FreeSWITCH is not installed on this host, so nothing here has run under FreeSWITCH. Carrier gateway block is commented out; no credentials exist in-repo. |
+| `freeswitch/sofia-internal.xml`, `freeswitch/dialplan-layer3.xml`, `helix-sip-gateway.service` | **Templates; proven on Contabo (2026-12-14)** by a from-source build (no noble apt package; SignalWire binary repo requires auth). Installed v1.10.11 at `/usr/local/freeswitch`, profile bound loopback-only (127.0.0.1:5062; event socket 127.0.0.1:8021), test DID answered `answer+sleep` (200+SDP, ACK, BYE 200), unmapped DID refused. Host-adapted config, not the raw template: `sip-ip` (not just `bind-server-ip`) controls the socket bind. Carrier gateway block stays commented out; no credentials exist in-repo. |
 | Real phone number / carrier trunk | **Blocked on user** — see unblock below. Not invented, not purchased, not claimed. |
 
 ## Identity mapping

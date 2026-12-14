@@ -15,7 +15,13 @@
       <!-- Trunk-facing listen. Restrict further at the host firewall to
            the carrier's signalling ranges once the trunk exists. -->
       <param name="sip-port" value="$${layer3_sip_port}"/>
+      <!-- Proven on Contabo 2026-12-14: bind-server-ip sets the advertised
+           URL only; the actual socket bind is the sip-ip param (it falls
+           back to a guessed local IP otherwise). For a loopback-only bind
+           set BOTH to 127.0.0.1 (sip-ip + rtp-ip likewise). -->
       <param name="bind-server-ip" value="$${local_ip_v4}"/>
+      <param name="sip-ip" value="$${local_ip_v4}"/>
+      <param name="rtp-ip" value="$${local_ip_v4}"/>
       <param name="ext-rtp-ip" value="auto-nat"/>
       <param name="ext-sip-ip" value="auto-nat"/>
       <param name="auth-calls" value="false"/>
