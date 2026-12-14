@@ -245,6 +245,96 @@ export interface CompanyAiSettings {
   /** @deprecated literal keys from before references; reported, never used. */
   keys?: Partial<Record<Provider, string>>;
   budgetCredits?: number;                       // monthly credit cap (0/absent = uncapped)
+  voice?: VoiceSettings;                          // per-company voice/communication config (refs only)
+  __voiceProblem?: string;
+}
+
+export interface VoiceSettings {
+  /** Catalog reference "provider:voiceId" (see voiceResolver). Never a credential. */
+  voice_profile?: string;
+  language?: string;                              // BCP47-ish: "en", "en-GB", "de"
+  greeting_enabled?: boolean;
+  channels?: string[];                            // subset of VOICE_CHANNELS
+  door_endpoints?: { voice?: string; chat?: string }; // endpoint REFERENCES (npub / sid / https), never credentials
+  credential_ref?: string;                        // speech-provider credential REFERENCE (credentials.ts grammar)
+}
+
+export const VOICE_CHANNELS = ["phone", "chat", "messaging"] as const;
+const VOICE_KEYS = new Set(["voice_profile", "language", "greeting_enabled", "channels", "door_endpoints", "credential_ref"]);
+const VOICE_SECRET_KEYS = new Set(["api_key", "apikey", "apiKey", "secret", "token", "password", "nsec", "seckey", "private_key", "access_token", "keys"]);
+const VOICE_RAW_SECRET_RE = /(sk-[A-Za-z0-9]|nsec1|-----BEGIN)/;
+const VOICE_PROFILE_RE = /^[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+$/;
+const LANGUAGE_RE = /^[a-z]{2}(-[A-Z]{2})?$/;
+
+/** Validate a voice block fail-closed. Errors name the FIELD, never a value. */
+export function validateVoiceSettings(input: unknown, prefix = "voice"): { voice?: VoiceSettings; error?: { field: string; message: string } } {
+  const err = (field: string, message: string) => ({ error: { field, message } });
+  if (!input || typeof input !== "object" || Array.isArray(input)) return err(prefix, `${prefix} must be an object`);
+  const raw = input as Record<string, unknown>;
+  for (const k of Object.keys(raw)) {
+    if (VOICE_SECRET_KEYS.has(k)) return err(`${prefix}.${k}`, `${prefix}.${k} is refused: store a credential_ref, never a literal key`);
+    if (!VOICE_KEYS.has(k)) return err(`${prefix}.${k}`, `${prefix}.${k} is not a recognised voice field (fail closed on unknown fields)`);
+  }
+  const voice: VoiceSettings = {};
+  if (raw.voice_profile !== undefined) {
+    if (typeof raw.voice_profile !== "string" || raw.voice_profile.length > 128 || VOICE_RAW_SECRET_RE.test(raw.voice_profile) || !VOICE_PROFILE_RE.test(raw.voice_profile))
+      return err(`${prefix}.voice_profile`, `${prefix}.voice_profile must be a "provider:voiceId" catalog reference`);
+    voice.voice_profile = raw.voice_profile;
+  }
+  if (raw.language !== undefined) {
+    if (typeof raw.language !== "string" || !LANGUAGE_RE.test(raw.language)) return err(`${prefix}.language`, `${prefix}.language must look like "en" or "en-GB"`);
+    voice.language = raw.language;
+  }
+  if (raw.greeting_enabled !== undefined) {
+    if (typeof raw.greeting_enabled !== "boolean") return err(`${prefix}.greeting_enabled`, `${prefix}.greeting_enabled must be true or false`);
+    voice.greeting_enabled = raw.greeting_enabled;
+  }
+  if (raw.channels !== undefined) {
+    if (!Array.isArray(raw.channels) || raw.channels.some((c) => typeof c !== "string" || !(VOICE_CHANNELS as readonly string[]).includes(c)))
+      return err(`${prefix}.channels`, `${prefix}.channels must be a subset of: ${VOICE_CHANNELS.join(", ")}`);
+    voice.channels = [...new Set(raw.channels as string[])];
+  }
+  if (raw.door_endpoints !== undefined) {
+    if (!raw.door_endpoints || typeof raw.door_endpoints !== "object" || Array.isArray(raw.door_endpoints)) return err(`${prefix}.door_endpoints`, `${prefix}.door_endpoints must be an object`);
+    const doors: NonNullable<VoiceSettings["door_endpoints"]> = {};
+    for (const [door, v] of Object.entries(raw.door_endpoints as Record<string, unknown>)) {
+      if (!["voice", "chat"].includes(door)) return err(`${prefix}.door_endpoints.${door}`, `${prefix}.door_endpoints.${door} is not a recognised door (fail closed)`);
+      if (typeof v !== "string" || v.length > 256 || VOICE_RAW_SECRET_RE.test(v) || /\s/.test(v) || !(/^(npub1[0-9a-z]+|sid_[A-Za-z0-9_-]+|https:\/\/\S+)$/.test(v)))
+        return err(`${prefix}.door_endpoints.${door}`, `${prefix}.door_endpoints.${door} must be an endpoint reference (npub, sid, or https URL)`);
+      doors[door as "voice" | "chat"] = v;
+    }
+    voice.door_endpoints = doors;
+  }
+  if (raw.credential_ref !== undefined && raw.credential_ref !== null && raw.credential_ref !== "") {
+    try { voice.credential_ref = parseRef(raw.credential_ref, `${prefix}.credential_ref`).raw; }
+    catch (e) { const ce = e as CredentialRefError; return err(ce.field ?? `${prefix}.credential_ref`, ce.message); }
+  }
+  return { voice };
+}
+
+const companyVoiceProblems = new Map<string, string>();
+export function getVoiceSettings(orgId?: string): VoiceSettings | null {
+  if (!orgId) return null;
+  return getCompanyAi(orgId).voice ?? null;
+}
+export function voiceProblemFor(orgId?: string): string | null {
+  return orgId ? companyVoiceProblems.get(orgId) ?? null : null;
+}
+/** Public view: absent stays null/absent — no invented provider or voice default. */
+export function publicVoiceSettings(orgId?: string) {
+  const v = getVoiceSettings(orgId);
+  let hasCredential = false;
+  if (v?.credential_ref) { try { hasCredential = Boolean(resolveRef(parseRef(v.credential_ref, "voice.credential_ref"), { field: "voice.credential_ref" })); } catch { hasCredential = false; } }
+  return {
+    voice_profile: v?.voice_profile ?? null,
+    language: v?.language ?? null,
+    greeting_enabled: v?.greeting_enabled ?? null,
+    channels: v?.channels ?? [],
+    door_endpoints: v?.door_endpoints ?? {},
+    credential_ref: v?.credential_ref ?? null,
+    hasCredential,
+    problem: voiceProblemFor(orgId),
+  };
 }
 
 /** Per-company literal keys found on disk and not used, by company. */
@@ -272,6 +362,7 @@ export async function loadAllCompanyAi(): Promise<number> {
           await fs.readFile(path.join(COMPANIES_DIR, e.name, "ai.json"), "utf8"),
         ) as CompanyAiSettings;
         const { clean, legacy } = splitCompanyKeys(raw);
+        if (clean.__voiceProblem) { companyVoiceProblems.set(e.name, clean.__voiceProblem); delete clean.__voiceProblem; }
         companyAi.set(e.name, clean);
         if (legacy.length) companyLegacy.set(e.name, legacy);
         n++;
@@ -308,6 +399,11 @@ function splitCompanyKeys(raw: CompanyAiSettings): { clean: CompanyAiSettings; l
   }
   const clean: CompanyAiSettings = { ...raw, key_refs: refs };
   delete clean.keys;
+  if (raw.voice !== undefined) {
+    const checked = validateVoiceSettings(raw.voice);
+    if (checked.error) { delete clean.voice; clean.__voiceProblem = checked.error.field; }
+    else clean.voice = checked.voice;
+  }
   return { clean, legacy: [...new Set(legacy)] };
 }
 
@@ -317,6 +413,7 @@ export function legacyCompanyKeyProviders(orgId?: string): Provider[] {
 }
 
 export async function saveCompanyAi(orgId: string, next: CompanyAiSettings): Promise<CompanyAiSettings> {
+  delete next.__voiceProblem;
   companyAi.set(orgId, next);
   if (!next.keys || !Object.keys(next.keys).length) companyLegacy.delete(orgId);
   const dir = path.join(COMPANIES_DIR, orgId);
@@ -459,6 +556,7 @@ export function publicCompanyAi(orgId?: string) {
     providers: PROVIDERS,
     account: { provider: g.provider ?? "deepseek", model: g.model ?? "deepseek-chat" },
     budgetCredits: budgetCreditsFor(orgId),
+    voice: publicVoiceSettings(orgId),
     registry: publicRegistry(orgId),
   };
 }

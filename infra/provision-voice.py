@@ -470,6 +470,66 @@ def env_names(slug: str) -> dict[str, str]:
     return out
 
 
+VOICE_KEYS = {"voice_profile", "language", "greeting_enabled", "channels", "door_endpoints", "credential_ref"}
+VOICE_SECRET_KEYS = {"api_key", "apikey", "apiKey", "secret", "token", "password", "nsec", "seckey", "private_key", "access_token", "keys"}
+VOICE_CHANNELS = {"phone", "chat", "messaging"}
+
+
+def read_voice_settings(slug: str) -> dict:
+    """Per-company voice config from <company>/ai.json `voice` (refs only).
+
+    Mirrors the API validator in settings.ts: unknown fields and literal
+    keys are reported by FIELD name only (never a value) and the block is
+    treated as invalid rather than partially read. Absent stays absent —
+    provisioning invents no provider or voice default.
+    """
+    path = os.path.join(company_dir(slug), "ai.json")
+    if not os.path.isfile(path):
+        return {"present": False}
+    try:
+        doc = json.loads(open(path).read())
+    except Exception:
+        return {"present": True, "valid": False, "problem_field": "voice"}
+    voice = doc.get("voice")
+    if voice is None:
+        return {"present": False}
+    if not isinstance(voice, dict):
+        return {"present": True, "valid": False, "problem_field": "voice"}
+    for k in voice:
+        if k in VOICE_SECRET_KEYS:
+            return {"present": True, "valid": False, "problem_field": f"voice.{k}"}
+        if k not in VOICE_KEYS:
+            return {"present": True, "valid": False, "problem_field": f"voice.{k}"}
+    for k, v in voice.items():
+        if isinstance(v, str) and re.search(r"(sk-[A-Za-z0-9]|nsec1|-----BEGIN)", v):
+            return {"present": True, "valid": False, "problem_field": f"voice.{k}"}
+    if "channels" in voice and (not isinstance(voice["channels"], list) or any(c not in VOICE_CHANNELS for c in voice["channels"])):
+        return {"present": True, "valid": False, "problem_field": "voice.channels"}
+    if "credential_ref" in voice and voice["credential_ref"] not in (None, ""):
+        ref = str(voice["credential_ref"])
+        if not re.match(r"^(env|file|vault|kms|secret):", ref):
+            return {"present": True, "valid": False, "problem_field": "voice.credential_ref"}
+    out = {"present": True, "valid": True}
+    for k in sorted(VOICE_KEYS):
+        if k in voice:
+            out[k] = voice[k]
+    out["hasCredentialRef"] = bool(voice.get("credential_ref"))
+    return out
+
+
+def voice_summary(slug: str) -> str:
+    v = read_voice_settings(slug)
+    if not v.get("present"):
+        return "voice=unset"
+    if not v.get("valid"):
+        return f"voice=invalid({v.get('problem_field')})"
+    bits = [f"profile={v.get('voice_profile', '-')}", f"lang={v.get('language', '-')}",
+            f"greeting={'on' if v.get('greeting_enabled') else 'off' if 'greeting_enabled' in v else '-'}",
+            f"channels={','.join(v.get('channels', [])) or '-'}",
+            f"cred_ref={'yes' if v.get('hasCredentialRef') else 'no'}"]
+    return "voice=" + " ".join(bits)
+
+
 def cmd_check(slug: str) -> None:
     d = company_dir(slug)
     ident = os.path.isfile(os.path.join(d, "identity"))
@@ -488,7 +548,7 @@ def cmd_check(slug: str) -> None:
     print(f"{slug}: identity={'Y' if ident else 'N'} seckey={'Y' if sec else 'N'} "
           f"unit={'Y' if unit else 'N'} card={'Y' if has_card(slug) else 'N'} npub={npub[:20] or '-'} "
           f"env={'Y' if names else 'N'} nipae_env={'Y' if nipae else 'N'} idkey={idkey} "
-          f"bridge={names.get('AGENT_VOICE_HTTP_BRIDGE', 'missing')}")
+          f"bridge={names.get('AGENT_VOICE_HTTP_BRIDGE', 'missing')} {voice_summary(slug)}")
 
 
 def cmd_provision(slug: str, force: bool) -> None:
@@ -511,6 +571,7 @@ def cmd_provision(slug: str, force: bool) -> None:
         f"  identity key: {'created' if key['created'] == 'yes' else 'present (reused)'} "
         f"{key['key_path']} pub={key['pubkey']}"
     )
+    print(f"  {voice_summary(slug)} (refs only; door endpoints: {sorted((read_voice_settings(slug).get('door_endpoints') or {}).keys()) or '-'})")
     print(f"  {write_env(slug, force, npub)}")
     print(f"  {write_unit(slug, force)}")
     print(f"  {activate(slug)}")

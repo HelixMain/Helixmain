@@ -13,7 +13,7 @@ import path from "path";
 import Fastify from "fastify";
 import { extractor } from "./services/extractor";
 import {
-  loadSettings, saveSettings, getSettings, publicSettings, PROVIDERS, collectKeyRefs,
+  loadSettings, saveSettings, getSettings, publicSettings, PROVIDERS, collectKeyRefs, validateVoiceSettings,
   loadAllCompanyAi, saveCompanyAi, publicCompanyAi, getCompanyAi,
   ASPECTS,
   type CompanyAiSettings,
@@ -1003,6 +1003,7 @@ app.put("/settings/:orgId", { preHandler: requireAuth }, async (req, reply) => {
     keys?: Record<string, string>;
     key_refs?: Record<string, string>;
     budgetCredits?: number | null;
+    voice?: unknown;
   };
 
   const cur = getCompanyAi(orgId);
@@ -1055,6 +1056,18 @@ app.put("/settings/:orgId", { preHandler: requireAuth }, async (req, reply) => {
     Object.assign(refs, accepted);
     next.key_refs = refs as CompanyAiSettings["key_refs"];
     delete (next as { keys?: unknown }).keys;
+  }
+
+  // Voice/communication config: validated fail-closed BEFORE anything is
+  // written. Unknown fields and literal keys are refused naming the field,
+  // never echoing a value. Absent stays absent — no invented default.
+  if (body.voice !== undefined) {
+    if (body.voice === null) delete next.voice;
+    else {
+      const checked = validateVoiceSettings(body.voice);
+      if (checked.error) return reply.code(400).send({ ok: false, error: checked.error.message, field: checked.error.field });
+      if (checked.voice && Object.keys(checked.voice).length) next.voice = checked.voice; else delete next.voice;
+    }
   }
 
   if (body.budgetCredits !== undefined) {
