@@ -71,10 +71,18 @@ ungated. Every one of the 19 is listed below with a verdict. Full per-route tabl
 | `GET /call/:companyId` | public call page; reads card branding | keep public, but read only the public projection (same fix as above) |
 | `POST /contact/:companyId` | writes into the company directory, **no rate limit** (unlike `/call-message` and `/directory/chat`) | add the same per-IP limiter |
 
-These four are the customer-facing page, so they must stay reachable. The fix is
-not "add auth" but "act only on the public layer and cap the spend", which is why
-they are reported rather than patched here: the public projection does not exist
-yet (checklist: public bundle compiler + grounding gate).
+These four are the customer-facing page, so they must stay reachable. The fix was
+never "add auth" but "act only on the public layer and cap the spend" — done in
+the public-bundle slice, see [public-bundle.md](public-bundle.md):
+
+| Route | Now |
+| --- | --- |
+| `POST /call-message/:companyId` | prompt built only from the promoted, signature-verified public bundle; `503` when none is promoted; per-session spend cap | 
+| `POST /call-session/:companyId` | session carries a spend allowance (`HELIX_CALL_SPEND_CAP_USD`, default `0.10`) | 
+| `GET /call/:companyId` | still public; still reads branding, which comes from the card — the projection for this page is the next step, not a leak of policy or margins |
+| `POST /contact/:companyId` | 5 submissions per IP per hour | 
+
+The inline prompt builder that read `card.json` was deleted, not deprecated.
 
 ### Fixed during this sweep
 

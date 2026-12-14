@@ -35,6 +35,15 @@ import {
 import { aiGateway } from "./services/aiGateway";
 import { loadChangelog, verifyChain, changelogToMarkdown, appendChange, diffCards } from "./services/changelog";
 import {
+  bundleStatus,
+  demoteBundle,
+  groundedPrompt,
+  listBundleReceipts,
+  promoteBundle,
+  readBundle,
+  verifyBundle,
+} from "./services/publicBundle";
+import {
   captureRevision,
   listRevisions,
   listRevertReceipts,
@@ -1651,6 +1660,64 @@ app.get("/agent/config/:companyId", { preHandler: requireAuth }, async (req, rep
 // The changelog says WHICH fields moved; a revision is the card itself, hash
 // verified with the compiler's own functions, so an owner can go back to a state
 // that provably existed. Revert appends and leaves a sealed receipt.
+
+// ── Public bundle: promotion, demotion, verification ────────────────────────
+// What a customer-facing agent may say. Compiled from the card (whitelist only),
+// leak-guarded, owner-approved, signed, versioned; demotion is a single unlink so
+// it takes effect on the next request, not on the next deploy.
+
+app.get("/companies/:id/bundle", { preHandler: requireAuth }, async (req, reply) => {
+  const { id } = req.params as { id: string };
+  const bundle = readBundle(HELIX_COMPANIES, id);
+  if (!bundle) return reply.code(404).send({ ok: false, error: "no public bundle is promoted" });
+  const verdict = verifyBundle(bundle);
+  return reply.code(200).send({
+    ok: true,
+    verified: verdict.ok,
+    reason: verdict.reason,
+    bundle,
+    receipts: listBundleReceipts(HELIX_COMPANIES, id),
+  });
+});
+
+app.get("/companies/:id/bundle/status", { preHandler: requireAuth }, async (req, reply) => {
+  const { id } = req.params as { id: string };
+  return reply.code(200).send({ ok: true, companyId: id, ...bundleStatus(HELIX_COMPANIES, id) });
+});
+
+app.post(
+  "/companies/:id/bundle/promote",
+  { preHandler: [requireAuth, requireOwner] },
+  async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const body = (req.body ?? {}) as { approve?: boolean; note?: string; approver?: string };
+    // `approve: true` is the owner's explicit act. A missing flag is a client bug
+    // or a CSRF-style attempt, and either way it must not publish a projection.
+    const out = await promoteBundle(HELIX_COMPANIES, id, {
+      approved: body.approve === true,
+      approver: body.approver ?? "owner",
+      note: body.note,
+    });
+    if (!out.ok) {
+      return reply
+        .code(out.code)
+        .send({ ok: false, error: out.error, leaks: (out as { leaks?: string[] }).leaks });
+    }
+    return reply.code(201).send({ ok: true, bundle: out.bundle, receipt: out.receipt });
+  },
+);
+
+app.post(
+  "/companies/:id/bundle/demote",
+  { preHandler: [requireAuth, requireOwner] },
+  async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const body = (req.body ?? {}) as { reason?: string; actor?: string };
+    const out = demoteBundle(HELIX_COMPANIES, id, { actor: body.actor ?? "owner", reason: body.reason });
+    if (!out.ok) return reply.code(out.code).send({ ok: false, error: out.error });
+    return reply.code(200).send({ ok: true, receipt: out.receipt, removed_version: out.removed_version });
+  },
+);
 
 app.get("/companies/:id/revisions", { preHandler: requireAuth }, async (req, reply) => {
   const { id } = req.params as { id: string };
@@ -5700,7 +5767,23 @@ app.get("/call/:companyId", async (req, reply) => {
 });
 
 // In-memory store for public call page sessions (not metered, keyed by sessionId)
-const callSessionStore = new Map<string, { companyId: string; history: string[]; createdAt: number }>();
+/**
+ * Public call sessions. `spentUsd` is the company's money going into an anonymous
+ * conversation, so it is tracked per session and capped: a stranger may ask, but
+ * not at unlimited cost to the business.
+ */
+const callSessionStore = new Map<
+  string,
+  { companyId: string; history: string[]; createdAt: number; spentUsd: number; turns: number }
+>();
+
+/** Ceiling per call session. Env-tunable; the default is one coffee, not a budget. */
+function callSpendCapUsd(): number {
+  const raw = Number(process.env.HELIX_CALL_SPEND_CAP_USD);
+  return Number.isFinite(raw) && raw > 0 ? raw : 0.10;
+}
+/** Used when the gateway cannot report a cost (cached call, provider hiccup). */
+const CALL_TURN_COST_FALLBACK_USD = 0.002;
 
 // POST /call-session/:companyId — create a lightweight public call session
 app.post("/call-session/:companyId", async (req, reply) => {
@@ -5708,7 +5791,7 @@ app.post("/call-session/:companyId", async (req, reply) => {
   if (!companyId) return reply.code(400).send({ ok: false, error: "companyId required" });
 
   const sessionId = `call-${companyId}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-  callSessionStore.set(sessionId, { companyId, history: [], createdAt: Date.now() });
+  callSessionStore.set(sessionId, { companyId, history: [], createdAt: Date.now(), spentUsd: 0, turns: 0 });
 
   // Prune sessions older than 2 hours to avoid unbounded growth
   const cutoff = Date.now() - 2 * 60 * 60 * 1000;
@@ -5719,57 +5802,6 @@ app.post("/call-session/:companyId", async (req, reply) => {
   return reply.code(200).send({ ok: true, sessionId });
 });
 
-/** Build a rich card-grounded system prompt (mirrors agent-voice pipeline.py). */
-function buildCallSystemPrompt(card: Record<string, unknown>): string {
-  const ident = (card.identity ?? {}) as Record<string, unknown>;
-  const voice = (card.voice ?? {}) as Record<string, unknown>;
-  const offerings = (card.offerings as unknown[]) ?? [];
-  const policies = (card.policies as unknown[]) ?? [];
-  const handoff = (card.handoff ?? {}) as Record<string, unknown>;
-
-  const name = String(ident.name ?? "this business");
-  const tagline = String(ident.tagline ?? ident.elevatorPitch ?? ident.elevator_pitch ?? "").trim();
-  const tones = Array.isArray(voice.tone) ? (voice.tone as string[]).join(", ") : String(voice.tone ?? "");
-  const personality = String(voice.personality ?? "").trim();
-
-  const lines: string[] = [];
-  lines.push(`You are the AI phone agent for **${name}**.`);
-  if (tagline) lines.push(`About the business: ${tagline.replace(/\.$/, "")}`);
-  lines.push("Keep every reply to one or two short spoken sentences. No lists, no markdown, no emojis.");
-  if (tones) lines.push(`Tone: ${tones}.`);
-  if (personality) lines.push(`Personality: ${personality}`);
-
-  if (offerings.length > 0) {
-    lines.push("", "What the business offers:");
-    for (const o of offerings) {
-      const off = o as Record<string, unknown>;
-      const oName = String(off.name ?? "").trim();
-      if (!oName) continue;
-      const price = off.price;
-      const priceTag = price == null
-        ? " (price: NOT CONFIRMED — do not quote)"
-        : ` ($${price})`;
-      lines.push(`- ${oName}${off.description ? ` — ${off.description}` : ""}${priceTag}`);
-    }
-    lines.push("", "PRICE RULE: If asked about anything marked NOT CONFIRMED, say \"I don't have that price confirmed right now — can I take your number for a callback?\" Do NOT invent a price.");
-  }
-
-  for (const p of policies) {
-    const pol = p as Record<string, unknown>;
-    if (pol.topic && pol.rule) lines.push(`Policy — ${pol.topic}: ${pol.rule}`);
-  }
-
-  const handoffInfo = String(handoff.open_hours ?? handoff.channel ?? handoff.instruction ?? "").trim();
-  if (handoffInfo) lines.push(``, `Human handoff: ${handoffInfo}. Offer this if you cannot help or the caller requests a person.`);
-
-  return lines.join("\n");
-}
-
-// POST /call-message/:companyId — public: a visitor talks to the business's agent.
-//
-// Routes to the card-grounded agent-voice HTTP bridge when AGENT_VOICE_ROUTES
-// includes an entry for this companyId; falls back to aiGateway otherwise.
-// Conversation history is threaded via callSessionStore so replies are contextual.
 app.post("/call-message/:companyId", async (req, reply) => {
   const { companyId } = req.params as { companyId: string };
   const body = (req.body ?? {}) as { sessionId?: string; message?: string };
@@ -5787,38 +5819,28 @@ app.post("/call-message/:companyId", async (req, reply) => {
   const session = sessionId ? callSessionStore.get(sessionId) : undefined;
   const history = session?.history ?? [];
 
-  // ── System prompt: prefer agent-voice /prompt (compiled from full card),
-  //    fall back to inline buildCallSystemPrompt from the local card file.
-  let systemPrompt = "You are a helpful AI assistant for a business. Be friendly, concise, and helpful.";
-
-  const avBase = AGENT_VOICE_ROUTES[companyId];
-  let promptFromAv = false;
-  if (avBase) {
-    try {
-      const avRes = await fetch(`${avBase}/prompt`, {
-        signal: AbortSignal.timeout(5_000),
-      });
-      if (avRes.ok) {
-        const data = (await avRes.json()) as { system_prompt?: string };
-        if (data.system_prompt) {
-          systemPrompt = data.system_prompt;
-          promptFromAv = true;
-        }
-      }
-    } catch {
-      // agent-voice not reachable — will use local card fallback below
-    }
+  // Spend cap: checked BEFORE the provider call, so the cap cannot be exceeded by
+  // one expensive turn and a session cannot be farmed for free inference.
+  const cap = callSpendCapUsd();
+  if (session && session.spentUsd >= cap) {
+    return reply.code(429).send({
+      ok: false,
+      error: "call_session_cap_reached",
+      message: "This conversation has reached its limit. Please call or send a message.",
+      spent_usd: Number(session.spentUsd.toFixed(4)),
+      cap_usd: cap,
+    });
   }
 
-  if (!promptFromAv) {
-    const cardPath = await findCard(companyId);
-    if (cardPath) {
-      try {
-        const card = JSON.parse(await fs.readFile(cardPath, "utf8")) as Record<string, unknown>;
-        systemPrompt = buildCallSystemPrompt(card);
-      } catch { /* keep default */ }
-    }
+  // ── GROUNDING GATE. The prompt comes from the promoted PUBLIC BUNDLE only.
+  //    It used to come from card.json (inline or via agent-voice /prompt), which
+  //    fed the private layer to an anonymous caller. A bundle that is missing,
+  //    tampered or stale means the assistant stays quiet.
+  const grounded = groundedPrompt(HELIX_COMPANIES, companyId);
+  if (!grounded.ok) {
+    return reply.code(grounded.code).send({ ok: false, error: grounded.error });
   }
+  const systemPrompt = grounded.prompt;
 
   // Prepend recent history as context block
   let userMessage = String(body.message);
@@ -5841,19 +5863,56 @@ app.post("/call-message/:companyId", async (req, reply) => {
     if (session) {
       session.history.push(`user: ${body.message}`, `assistant: ${replyText}`);
       session.history = session.history.slice(-20);
+      session.turns += 1;
+      const spent = Number(res.cost?.costUsd);
+      session.spentUsd += Number.isFinite(spent) && spent > 0 ? spent : CALL_TURN_COST_FALLBACK_USD;
     }
     return reply.code(200).send({ ok: true, reply: replyText });
   } catch (e) {
     app.log.error({ err: e, companyId, provider: getSettings().provider ?? "built-in" }, "call-message aiGateway failed");
+    // A failed turn still consumed the session's allowance from the caller's point
+    // of view, so the cap counts it — otherwise a broken provider is a free loop.
+    if (session) {
+      session.turns += 1;
+      session.spentUsd += CALL_TURN_COST_FALLBACK_USD;
+    }
     return reply.code(200).send({ ok: true, reply: "I'm here to help! Could you please repeat that?" });
   }
 });
 
+// The card-based prompt builder that used to live here is GONE, not deprecated:
+// it read the private layer and any surviving caller would re-open the leak.
+// Customer-facing prompts come from the promoted public bundle only
+// (services/publicBundle.groundedPrompt).
+
 // POST /api/contact/:companyId — receive and persist contact form submissions
+/** Contact-form submissions per IP. The call page and the concierge were already
+ *  limited; this form writes into the company directory, so an unlimited version
+ *  was both a spam funnel and unbounded disk growth. */
+const contactHits = new Map<string, number[]>();
+const CONTACT_PER_IP_PER_HOUR = 5;
+
+function contactAllow(ip: string): boolean {
+  const now = Date.now();
+  const recent = (contactHits.get(ip) ?? []).filter((t) => now - t < 3_600_000);
+  const ok = recent.length < CONTACT_PER_IP_PER_HOUR;
+  if (ok) recent.push(now);
+  contactHits.set(ip, recent);
+  if (contactHits.size > 10_000) {
+    for (const [k, v] of contactHits) if (!v.some((t) => now - t < 3_600_000)) contactHits.delete(k);
+  }
+  return ok;
+}
+
 app.post("/contact/:companyId", async (req, reply) => {
   const { companyId } = req.params as { companyId: string };
   if (!companyId || companyId.includes("/") || companyId.includes(".."))
     return reply.code(400).send({ ok: false, error: "invalid companyId" });
+
+  const ip = (req.headers["x-real-ip"] as string) || req.ip || "unknown";
+  if (!contactAllow(ip)) {
+    return reply.code(429).send({ ok: false, error: "too many messages from this address — try again later" });
+  }
 
   const body = (req.body ?? {}) as { name?: string; email?: string; phone?: string; message?: string };
   const submission = {

@@ -19,7 +19,9 @@ if (!existsSync(PROBES)) {
 
 const routes = JSON.parse(readFileSync(PROBES, "utf8"));
 const byAuth = routes.reduce((a, r) => ((a[r.auth] = (a[r.auth] ?? 0) + 1), a), {});
-const companyRoutes = routes.filter((r) => /:(companyId|orgId|organizationId)\b/.test(r.path));
+const companyRoutes = routes.filter(
+  (r) => /:(companyId|orgId|organizationId)\b/.test(r.path) || /^\/companies\/:id\b/.test(r.path),
+);
 const publicRoutes = routes.filter((r) => r.public_route);
 const otherAuth = routes.filter(
   (r) => !r.public_route && !/:(companyId|orgId|organizationId)\b/.test(r.path),

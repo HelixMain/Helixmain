@@ -31,9 +31,12 @@ export function scanRoutes(sourcePath = join(API_DIR, "src/index.ts")) {
   return routes;
 }
 
-/** Names a company in the path (the cross-tenant risk surface). */
+/** Names a company in the path (the cross-tenant risk surface).
+ *
+ * `/companies/:id/...` counts too: the param is called `id`, but requireAuth's
+ * hint scan treats `id` as a company name, so it is the same risk surface. */
 export function namesCompany(path) {
-  return /:(companyId|orgId|organizationId)\b/.test(path);
+  return /:(companyId|orgId|organizationId)\b/.test(path) || /^\/companies\/:id\b/.test(path);
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

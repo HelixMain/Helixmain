@@ -152,7 +152,7 @@ test("every company-named route refuses a foreign company from a company key", a
   assert.ok(routes.length >= 40, `expected the company surface, found ${routes.length}`);
   const results = [];
   for (const r of routes) {
-    const path = r.path.replace(/:(companyId|orgId|organizationId)/g, B.slug);
+    const path = r.path.replace(/:(companyId|orgId|organizationId|id)(?=\/|$)/g, B.slug);
     const res = await c.req(r.method, path, withKey(aKey, { body: r.method === "GET" ? undefined : {} }));
     const id = `${r.method} ${r.path}`;
     results.push({ id, status: res.status });

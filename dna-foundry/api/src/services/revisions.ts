@@ -202,11 +202,16 @@ function findRevision(companiesRoot: string, companyId: string, revisionId: stri
   return file && file.card ? file : null;
 }
 
+/** Previous receipt in the company's ONE chain.
+ *
+ * Revert and bundle receipts share a directory and a chain: an auditor reading
+ * the receipts should see the company's decisions in order, not three parallel
+ * chains that each claim to start at genesis. */
 function lastReceiptHash(companiesRoot: string, companyId: string): string {
   const dir = receiptsDir(companiesRoot, companyId);
   let names: string[] = [];
   try {
-    names = fs.readdirSync(dir).filter((n) => n.startsWith("revert-") && n.endsWith(".json"));
+    names = fs.readdirSync(dir).filter((n) => n.endsWith(".json"));
   } catch {
     return "genesis";
   }

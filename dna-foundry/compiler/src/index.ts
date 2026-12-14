@@ -9,6 +9,17 @@ import {
 
 export { canonicalJson, cardHash, emitCardMd, actingHash, ACTING_KEYS, parseCardMd, verifyCardMd };
 export {
+  compilePublicBundle,
+  bundleHashOf,
+  bundleSystemPrompt,
+  collectPrivatePaths,
+  diffBundles,
+  findLeaks,
+  PRIVATE_ROOTS,
+  PRIVATE_FIELD_NAMES,
+} from "./public-bundle";
+export type { PublicBundle, BundleDiff } from "./public-bundle";
+export {
   compileOpenshellPolicy,
   emitOpenshellPolicyYaml,
   DEFAULT_MCP_SERVER_BINARY,

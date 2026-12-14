@@ -15,7 +15,7 @@ export const API_DIR = dirname(dirname(dirname(fileURLToPath(import.meta.url))))
 const ORIGIN_HOST = "127.0.0.1";
 
 /** Start the server; resolves once /health answers. */
-export async function startApi() {
+export async function startApi(extraEnv = {}) {
   const root = mkdtempSync(join(tmpdir(), "helix-isolation-"));
   const companies = join(root, "companies");
   mkdirSync(companies, { recursive: true });
@@ -40,6 +40,7 @@ export async function startApi() {
       HELIX_AFFILIATE_PATH: join(root, "affiliates.json"),
       NEURAL_CACHE_DIR: join(root, "cache"),
       HELIX_SETTINGS_FILE: join(root, "settings.json"),
+      HELIX_BUNDLE_KEY: join(root, "bundle-signing-key.pem"),
       HELIX_SESSION_SECRET_FILE: join(root, "session-secret"),
       HELIX_SECRETS_FILE: join(root, "secrets.json"),
       HELIX_OPERATOR_KEYS: join(root, "operator-keys.json"),
@@ -61,6 +62,7 @@ export async function startApi() {
       DEEPSEEK_API_KEY: "",
       OPENROUTER_API_KEY: "",
       NODE_ENV: "test",
+      ...extraEnv,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
