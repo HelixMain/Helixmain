@@ -17,6 +17,7 @@
 use crate::execution_history::{ExecutionHistory, HistoryQuery, NewEntry, OUTCOMES};
 use crate::hold_queue::HeldOperation;
 use crate::permissions::{self, Permission, ToolCatalogue, ToolPolicy};
+use crate::rate_limit::RateLimiter;
 use crate::receipt_signer::ReceiptSigner;
 use crate::sidecar::{self, SidecarResponse};
 use crate::types::{Action, ActionRequest, Card, GateContext, PolicySeed, ToolAllowlist};
@@ -78,6 +79,11 @@ pub struct AppState {
     /// `downstream_timeout`. There is exactly one attempt: retries belong to the
     /// caller, so the gate never re-executes a consequential tool on its own.
     pub forward_timeout: Duration,
+    /// Admission control for POST /invoke (rate_limit.rs), loaded from
+    /// SPARK_RATE_LIMITS at startup. Charged before permissions, gates,
+    /// hold queue or forwarding, so a flooded caller is refused by name
+    /// without spending anything.
+    pub rate_limiter: Arc<RateLimiter>,
 }
 
 impl AppState {
@@ -97,6 +103,7 @@ impl AppState {
             // Tests and `serve` replace this: `serve*` opens `SPARK_HISTORY_DB`.
             history: Arc::new(ExecutionHistory::in_memory().expect("in-memory history")),
             forward_timeout: Duration::from_secs(3),
+            rate_limiter: Arc::new(RateLimiter::from_env()?),
         })
     }
 
@@ -262,6 +269,17 @@ async fn invoke(
     // actually happened. The gate itself never retries.
     let dispatch_id = Uuid::new_v4().to_string();
 
+    // Admission control first: charge this caller against doors.invoke
+    // before permissions, gates, hold queue or forwarding can spend anything.
+    // The key is the caller's acting_hash claim (else session_id, else
+    // "anonymous") — flood friction keyed per caller, not authentication.
+    let caller_key = if !action.acting_hash.is_empty() {
+        action.acting_hash.clone()
+    } else if !action.session_id.is_empty() {
+        action.session_id.clone()
+    } else {
+        "anonymous".to_string()
+    };
     let ctx = GateContext {
         card: policy.card.clone(),
         policy_seed: policy.policy_seed.clone(),
@@ -280,6 +298,31 @@ async fn invoke(
             .org_id(NewEntry::maybe(Some(policy.card.organization_id.clone())))
             .dispatch_id(Some(dispatch_id.clone()))
     };
+
+    if let Err(refusal) = state.rate_limiter.check("invoke", &caller_key, Utc::now()) {
+        let mut entry = base();
+        entry.outcome = "refused".into();
+        entry.reason_code = refusal.code.to_string();
+        entry.reason = format!(
+            "rate limit exceeded on door {} (limit {} per {}s); retry after {}s",
+            refusal.door, refusal.limit, refusal.window_seconds, refusal.retry_after_seconds
+        );
+        state.record(entry);
+        return Ok((
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(serde_json::json!({
+                "status": "rate_limited",
+                "action_id": action_id,
+                "dispatch_id": dispatch_id,
+                "reason_code": refusal.code,
+                "door": refusal.door,
+                "retry_after_seconds": refusal.retry_after_seconds,
+                "limit": refusal.limit,
+                "window_seconds": refusal.window_seconds,
+            })),
+        )
+            .into_response());
+    }
 
     // Permission scope first: does this tool exist, and was this card granted it?
     // Checked before the 7 gates so an undeclared name cannot borrow a gate trail,

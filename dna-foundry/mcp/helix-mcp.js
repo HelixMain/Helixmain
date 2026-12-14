@@ -838,6 +838,119 @@ const ALLOW = (process.env.HELIX_MCP_ALLOW || "")
   .filter(Boolean);
 const VISIBLE_TOOLS = ALLOW.length ? TOOLS.filter((t) => ALLOW.includes(t.name)) : TOOLS;
 
+// ── rate limiting at dispatch (MASTER §13) ────────────────────────────────────
+// Every tools/call is charged against config BEFORE its handler runs, so a
+// refused call spends nothing downstream (no API call, no provider call).
+// Config is the same JSON shape as the API/gatekeeper doors
+// (docs/rate-limits.md), pointed to by HELIX_MCP_RATE_LIMITS:
+//   { "version": 1, "defaults": {...}, "doors": { "tools-call": {...} }, "max_keys": N }
+// Missing env/file = the stated defaults below (shipping defaults, NOT
+// decided policy); a present-but-invalid file refuses to start, naming the
+// file and field. Keying is per tenant (companyId/organization_id argument,
+// else a shared "no-tenant" bucket) — in-process, per-instance, bounded by
+// max_keys with fixed-window expiry. This instance is stdio: the caller is
+// the agent process itself, so this is flood friction, not authentication.
+const RATE_DEFAULTS = {
+  version: 1,
+  defaults: { max_requests: 600, window_seconds: 60 },
+  doors: { "tools-call": { max_requests: 300, window_seconds: 60 } },
+  max_keys: 10000,
+};
+
+function rateConfigError(file, field, why) {
+  return new Error(`rate-limit config ${file}: field "${field}" ${why}`);
+}
+
+function checkRateRule(file, field, raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw))
+    throw rateConfigError(file, field, "must be an object {max_requests, window_seconds}");
+  for (const k of Object.keys(raw))
+    if (k !== "max_requests" && k !== "window_seconds")
+      throw rateConfigError(file, `${field}.${k}`, "is not a known rate-limit field");
+  if (!Number.isInteger(raw.max_requests) || raw.max_requests <= 0 || raw.max_requests > 1000000)
+    throw rateConfigError(file, `${field}.max_requests`, "must be a positive integer");
+  if (!Number.isInteger(raw.window_seconds) || raw.window_seconds <= 0 || raw.window_seconds > 31536000)
+    throw rateConfigError(file, `${field}.window_seconds`, "must be a positive integer");
+  return { max_requests: raw.max_requests, window_seconds: raw.window_seconds };
+}
+
+function loadRateLimitConfig() {
+  const file = process.env.HELIX_MCP_RATE_LIMITS || "/etc/helix/rate-limits.json";
+  if (!process.env.HELIX_MCP_RATE_LIMITS && !fs.existsSync(file)) return RATE_DEFAULTS;
+  if (!fs.existsSync(file)) return RATE_DEFAULTS;
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch (e) {
+    throw rateConfigError(file, "(file)", `is not readable JSON (${e.message})`);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+    throw rateConfigError(file, "(root)", "must be a JSON object");
+  for (const k of Object.keys(parsed))
+    if (!["version", "defaults", "doors", "max_keys"].includes(k))
+      throw rateConfigError(file, k, "is not a known rate-limit field");
+  if (parsed.version !== 1) throw rateConfigError(file, "version", `must be 1, got ${JSON.stringify(parsed.version)}`);
+  const doors = {};
+  for (const [name, rule] of Object.entries(parsed.doors || {}))
+    doors[name] = checkRateRule(file, `doors.${name}`, rule);
+  const maxKeys = parsed.max_keys ?? RATE_DEFAULTS.max_keys;
+  if (!Number.isInteger(maxKeys) || maxKeys <= 0 || maxKeys > 1000000)
+    throw rateConfigError(file, "max_keys", "must be a positive integer");
+  return {
+    version: 1,
+    defaults: checkRateRule(file, "defaults", parsed.defaults ?? RATE_DEFAULTS.defaults),
+    doors,
+    max_keys: maxKeys,
+  };
+}
+
+const RATE_CONFIG = loadRateLimitConfig();
+const rateBuckets = new Map(); // `${door}\0${key}` -> {count, windowStart}
+let rateRefusals = 0;
+
+function rateEvict(now) {
+  if (rateBuckets.size < RATE_CONFIG.max_keys) return;
+  const winMs = RATE_CONFIG.defaults.window_seconds * 1000;
+  for (const [k, b] of rateBuckets) {
+    if (rateBuckets.size < RATE_CONFIG.max_keys) break;
+    if (now - b.windowStart >= winMs) rateBuckets.delete(k);
+  }
+  if (rateBuckets.size < RATE_CONFIG.max_keys) return;
+  const oldest = [...rateBuckets.entries()].sort((a, b) => a[1].windowStart - b[1].windowStart);
+  for (const [k] of oldest) {
+    if (rateBuckets.size < RATE_CONFIG.max_keys) break;
+    rateBuckets.delete(k);
+  }
+}
+
+/** Charge one dispatch attempt. Returns null when admitted, else the refusal facts. */
+function chargeToolCall(tenant) {
+  const door = "tools-call";
+  const rule = RATE_CONFIG.doors[door] || RATE_CONFIG.defaults;
+  const now = Date.now();
+  const windowMs = rule.window_seconds * 1000;
+  const id = `${door}\0${tenant || "no-tenant"}`;
+  let b = rateBuckets.get(id);
+  if (!b || now - b.windowStart >= windowMs) {
+    rateEvict(now);
+    b = { count: 0, windowStart: now };
+    rateBuckets.set(id, b);
+  }
+  b.count += 1;
+  if (b.count > rule.max_requests) {
+    rateRefusals += 1;
+    return {
+      code: "rate_limit_exceeded",
+      door,
+      retry_after_seconds: Math.max(1, Math.ceil((b.windowStart + windowMs - now) / 1000)),
+      limit: rule.max_requests,
+      window_seconds: rule.window_seconds,
+    };
+  }
+  return null;
+}
+
+
 /** Run one tool call and report both the JSON-RPC reply and the ledger facts.
  *  Kept in one place so a refusal cannot return a reply without an outcome, and
  *  the recorded outcome cannot drift from what the caller was told. */
@@ -883,6 +996,32 @@ async function runToolCall(id, params) {
       "refused",
       "unknown_tool",
       "no such tool is served here"
+    );
+  }
+  // Admission control: charged before required-arg validation and long
+  // before the handler runs, so a refused call reaches no API/provider.
+  const rateRefusal = chargeToolCall(meta.tenant);
+  if (rateRefusal) {
+    return finish(
+      rpcResult(id, {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({
+              error: "rate_limited",
+              code: rateRefusal.code,
+              door: rateRefusal.door,
+              retry_after_seconds: rateRefusal.retry_after_seconds,
+              limit: rateRefusal.limit,
+              window_seconds: rateRefusal.window_seconds,
+            }),
+          },
+        ],
+        isError: true,
+      }),
+      "refused",
+      "rate_limited",
+      `rate limit exceeded on door ${rateRefusal.door} (limit ${rateRefusal.limit} per ${rateRefusal.window_seconds}s); retry after ${rateRefusal.retry_after_seconds}s`
     );
   }
   const missing = (tool.inputSchema.required || []).filter((k) => args[k] === undefined);

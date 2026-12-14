@@ -188,6 +188,7 @@ import { type FastifyRequest, type FastifyReply } from "fastify";
 import { lookupKey, ensureKeys, resetKeyCache, type KeyRecord } from "./services/apiKeys";
 import { lookupScoped, mintToken, listTokens, findToken, findTokenTenant, revokeToken, rotateToken, viewOf, ScopedTokenError } from "./services/scopedTokens";
 import { appendAudit, readAudit, noteRefusal, actorFingerprint, AuditTamperedError } from "./services/auditLog";
+import { rateLimiter, type RateDecision } from "./services/rateLimit";
 import { mintCallCode, listCallCodes, revokeCallCode, validateCallCode, consumeCallCode, callCodeAttemptAllowed, CallCodeError } from "./services/callCodes";
 import { verifyJson as verifyCallJson } from "./services/session";
 import {
@@ -576,6 +577,42 @@ function requiredScope(req: FastifyRequest): string {
 
 function routeLabel(req: FastifyRequest): string {
   return `${req.method} ${(req.url || "").split("?")[0]}`;
+}
+
+/**
+ * Admission control for a consequential door (services/rateLimit.ts). Charges
+ * the attempt BEFORE the handler touches a provider, a spend ledger, a
+ * signing key or an approval. Returns true when the request was refused and
+ * the reply already sent — callers return immediately. Every refusal is
+ * audit-logged with a stable code; an audit failure never lets the request
+ * through (the refusal stands either way).
+ */
+function rateLimited(req: FastifyRequest, reply: FastifyReply, door: string, key: string, tenant: string | null): boolean {
+  const decision: RateDecision = rateLimiter().check(door, key);
+  if (decision.allowed) return false;
+  try {
+    appendAudit({
+      actor: { tenant, level: null, via: "rate-limit", tokenId: null, fingerprint: actorFingerprint(req.headers["x-api-key"] as string | undefined) },
+      action: `rate_limit.${door}`,
+      decision: "refused",
+      reason: decision.code,
+      scope: null,
+      route: (req as { url?: string }).url ?? null,
+    });
+  } catch (e) {
+    console.error(`audit append failed on a rate-limit refusal (${door}): ${e instanceof Error ? e.message : String(e)}`);
+  }
+  reply.header("Retry-After", String(decision.retry_after_seconds));
+  reply.code(429).send({
+    ok: false,
+    error: "rate_limited",
+    code: decision.code,
+    door,
+    retry_after_seconds: decision.retry_after_seconds,
+    limit: decision.limit,
+    window_seconds: decision.window_seconds,
+  });
+  return true;
 }
 
 async function requireAuth(req: FastifyRequest, reply: FastifyReply): Promise<void> {
@@ -1099,6 +1136,7 @@ function extractionsPerDay(tier: string): number {
 }
 
 app.post("/extract", { preHandler: requireAuth }, async (req, reply) => {
+  if (rateLimited(req, reply, "extract", (req as AuthCarrier).auth?.companyId || "operator", (req as AuthCarrier).auth?.companyId ?? null)) return;
   const body = (req.body ?? {}) as { url?: string; orgId?: string; companyId?: string; replace?: boolean };
   if (!body.url) return reply.code(400).send({ ok: false, error: "url required" });
 
@@ -2036,6 +2074,7 @@ app.post(
   { preHandler: [requireAuth, requireOwner] },
   async (req, reply) => {
     const { id } = req.params as { id: string };
+    if (rateLimited(req, reply, "bundle-promote", id, id)) return;
     const body = (req.body ?? {}) as { approve?: boolean; note?: string; approver?: string };
     // `approve: true` is the owner's explicit act. A missing flag is a client bug
     // or a CSRF-style attempt, and either way it must not publish a projection.
@@ -4548,6 +4587,7 @@ app.post("/auth/signup", async (_req, reply) => {
 const SIGNUPS_PER_IP_PER_HOUR = 3;
 
 app.post("/auth/signup/options", async (req, reply) => {
+  if (rateLimited(req, reply, "signup", callerKey(req), null)) return;
   const body = (req.body ?? {}) as { business?: string; email?: string; website?: string };
   const business = String(body.business ?? "").trim();
   const email = String(body.email ?? "").trim().toLowerCase();
@@ -4591,6 +4631,7 @@ app.post("/auth/signup/options", async (req, reply) => {
 });
 
 app.post("/auth/signup/verify", async (req, reply) => {
+  if (rateLimited(req, reply, "signup", callerKey(req), null)) return;
   const body = (req.body ?? {}) as { response?: unknown };
   if (!body.response) return reply.code(400).send({ ok: false, error: "response required" });
 
@@ -6266,6 +6307,8 @@ const CALL_TURN_COST_FALLBACK_USD = 0.002;
 app.post("/call-session/:companyId", async (req, reply) => {
   const { companyId } = req.params as { companyId: string };
   if (!companyId) return reply.code(400).send({ ok: false, error: "companyId required" });
+  // Charged before the call code is consumed: a refused mint spends nothing.
+  if (rateLimited(req, reply, "call-session", `${companyId}:${callerKey(req)}`, companyId)) return;
   const body0 = (req.body ?? {}) as { code?: unknown };
   let accessVia = "";
   try { accessVia = requireCallAccess(req, companyId, { consume: true, bodyCode: body0.code }); }

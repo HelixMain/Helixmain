@@ -3,6 +3,7 @@ pub mod execution_history;
 pub mod gates;
 pub mod hold_queue;
 pub mod permissions;
+pub mod rate_limit;
 pub mod receipt_signer;
 pub mod sidecar;
 pub mod types;
