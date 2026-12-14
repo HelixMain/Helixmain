@@ -1,5 +1,5 @@
 /**
- * CARD.md — business-card/0.1 emitter.
+ * CARD.md — business-card/0.2 emitter (reads legacy 0.1 too).
  *
  * The card is the product: a markdown file any agent can read cold.
  * Sections, in order: Identity, Voice, Sound, Offer, Operations, Policy,
@@ -62,8 +62,10 @@ function machine(tag: string, obj: any): string {
 }
 
 /** Versioned machine anchor: <!-- machine:tag@version {...} --> */
-function machineV(tag: string, version: number, obj: any): string {
-  return `<!-- machine:${tag}@${version} ${JSON.stringify(obj)} -->`;
+// 0.2 emitter: plain anchors, no `@1` suffix (card-protocol migration note
+// item 3). The parser still accepts the legacy `tag@1` form for old cards.
+function machineV(tag: string, _version: number, obj: any): string {
+  return `<!-- machine:${tag} ${JSON.stringify(obj)} -->`;
 }
 
 function present(parts: (string | null | undefined)[]): string[] {
@@ -138,7 +140,7 @@ export function emitCardMd(card: any, changelog: string[]): string {
   const hash = cardHash({ ...card, acting_hash: ahash });
 
   const fm: Array<[string, string]> = [
-    ["format", "business-card/0.1"],
+    ["format", "business-card/0.2"],
     ["id", card.id],
     ["version", String(card.version)],
   ];
@@ -286,9 +288,11 @@ export function emitCardMd(card: any, changelog: string[]): string {
     L.push(bl("**Hours:** " + ops.hours));
     L.push(machineV("hour", 1, { text: ops.hours }));
   }
-  for (const c of ops.channels || []) {
-    L.push(bl("**Channel:** " + c));
-    L.push(machineV("channel", 1, { name: c }));
+  if (ops.channels && ops.channels.length) {
+    // 0.2 grammar is the plural label with the names joined (card-protocol
+    // migration note item 2): a strict reader must find operations.channels.
+    L.push(bl("**Channels:** " + joinList(ops.channels, ", ")));
+    for (const c of ops.channels) L.push(machineV("channel", 1, { name: c }));
   }
   L.push.apply(L, present([
     ops.delivery_fence ? bl("**Delivery:** " + ops.delivery_fence) : null,

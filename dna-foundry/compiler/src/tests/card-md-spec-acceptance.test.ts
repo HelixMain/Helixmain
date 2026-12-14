@@ -63,7 +63,7 @@ test("[AC-1] anchored item: anchor JSON is authoritative, prose ignored", () => 
 
 test("[AC-2] unknown anchor version: hard error, no partial parse", () => {
   const md = emitCardMd(CARD, CHANGELOG);
-  const future = md.replace(/machine:offering@1/g, "machine:offering@99");
+  const future = md.replace(/machine:offering \{/g, "machine:offering@99 {");
   assert.throws(
     () => parseCardMd(future),
     /offering anchor version 99 is unknown/,
@@ -78,7 +78,7 @@ test("[AC-2] unknown anchor version: hard error, no partial parse", () => {
 test("[AC-3] anchor_missing: hard error, prose fallback suppressed", () => {
   const md = emitCardMd(CARD, CHANGELOG);
   // Strip all offering anchors — the card now looks hand-edited
-  const stripped = md.replace(/^<!-- machine:offering@1 \{.*\} -->$/gm, "");
+  const stripped = md.replace(/^<!-- machine:offering \{.*\} -->$/gm, "");
   // Simulate previous version having anchored offerings
   const prevProvenance = { "offerings[0]": { state: "anchored", anchor_version: 1 } };
   const p = parseCardMd(stripped, { prevProvenance });
@@ -94,7 +94,7 @@ test("[AC-3] anchor_missing: hard error, prose fallback suppressed", () => {
 test("[AC-4] prose-only item: state=inferred, queued_for_confirmation=true", () => {
   const bare = [
     "---",
-    "format: business-card/0.1",
+    "format: business-card/0.2",
     "id: dna_spec_ac04",
     "version: 1",
     "previous_hash: none",
@@ -127,7 +127,7 @@ test("[AC-5] anchor write-out after confirmation: card parses as anchored", () =
   // Start from a hand-written card with prose-only offering (like AC-4 — no anchors).
   const bare = [
     "---",
-    "format: business-card/0.1",
+    "format: business-card/0.2",
     "id: dna_spec_ac05",
     "version: 1",
     "previous_hash: none",
@@ -182,7 +182,7 @@ test("[AC-5] anchor write-out after confirmation: card parses as anchored", () =
 
 test("[AC-6] anchor deletion: verifyCardMd blocks hashing, surfaces anchor_missing", () => {
   const md = emitCardMd(CARD, CHANGELOG);
-  const stripped = md.replace(/^<!-- machine:offering@1 \{.*\} -->$/gm, "");
+  const stripped = md.replace(/^<!-- machine:offering \{.*\} -->$/gm, "");
   const prevProvenance = { "offerings[0]": { state: "anchored", anchor_version: 1 } };
   const v = verifyCardMd(stripped, { prevProvenance });
   assert.equal(v.ok, false);
@@ -190,9 +190,10 @@ test("[AC-6] anchor deletion: verifyCardMd blocks hashing, surfaces anchor_missi
 });
 
 // ── AC-7 ──────────────────────────────────────────────────────────────────────
-// All 7 acting-hash section types have versioned anchor coverage for list items.
+// All 7 acting-hash section types have anchor coverage for list items.
+// 0.2 emits plain anchors (no @1 suffix), so this checks the tag only.
 
-test("[AC-7] all 7 list-section types emit versioned anchors", () => {
+test("[AC-7] all 7 list-section types emit anchors", () => {
   const md = emitCardMd(CARD, CHANGELOG);
   const EXPECTED_TAGS = [
     "identity_value",
@@ -204,7 +205,7 @@ test("[AC-7] all 7 list-section types emit versioned anchors", () => {
     "knowledge",
   ];
   for (const tag of EXPECTED_TAGS) {
-    const re = new RegExp(`<!-- machine:${tag}@\\d+ \\{`);
+    const re = new RegExp(`<!-- machine:${tag} \\{`);
     assert.match(md, re, `${tag} anchor missing from emitted CARD.md`);
   }
 });
@@ -223,5 +224,5 @@ test("[AC-8] hash stability: anchor comments do not affect card hash", () => {
   assert.equal(p.frontmatter.hash, p2.frontmatter.hash, "hash must be stable across re-emit");
   assert.equal(p.frontmatter.acting_hash, p2.frontmatter.acting_hash, "acting_hash must be stable");
   // Anchors must be present in the re-emitted card (not stripped)
-  assert.match(md2, /<!-- machine:identity_value@1/, "anchors survive round-trip");
+  assert.match(md2, /<!-- machine:identity_value \{/, "anchors survive round-trip");
 });

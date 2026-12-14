@@ -1,5 +1,5 @@
 /**
- * CARD.md (business-card/0.1) round-trip tests. Run: npm test
+ * CARD.md (business-card/0.2) round-trip tests. Run: npm test
  *
  * PY_HASH / PY_ACTING_HASH were computed by the Python swarm's own
  * canonicalizer (json.dumps(sort_keys=True, separators=(",",":")), ensure_ascii).
@@ -106,7 +106,7 @@ test("round-trip: md -> JSON equals the card, both hashes verified", () => {
   const p = parseCardMd(md);
   assert.equal(canonicalJson(stripMeta(p.card)), canonicalJson(stripMeta(CARD)));
   assert.deepEqual(p.changelog, CHANGELOG);
-  assert.equal(p.frontmatter.format, "business-card/0.1");
+  assert.equal(p.frontmatter.format, "business-card/0.2");
   assert.equal(p.frontmatter.previous_hash, "none");
   assert.equal(p.frontmatter.hash, "sha256:" + PY_HASH);
   assert.equal(p.frontmatter.acting_hash, "sha256:" + PY_ACTING_HASH);
@@ -129,8 +129,8 @@ test("tampering with the body is detected", () => {
   const md = emitCardMd(CARD, CHANGELOG);
   // Tamper with the anchor value (not prose — anchors override prose in anchored sections)
   const tampered = md.replace(
-    /<!-- machine:identity_value@1 \{"key":"name","text":"Santino's Pizza"\} -->/,
-    '<!-- machine:identity_value@1 {"key":"name","text":"Santino\'s Pizzas"} -->',
+    /<!-- machine:identity_value \{"key":"name","text":"Santino's Pizza"\} -->/,
+    '<!-- machine:identity_value {"key":"name","text":"Santino\'s Pizzas"} -->',
   );
   assert.notEqual(tampered, md);
   const v = verifyCardMd(tampered);
@@ -214,10 +214,10 @@ test("sound states follow asset existence", () => {
 
 // ── Anchor 3-state tests ──────────────────────────────────────────────────────
 
-test("anchor state: offering@1 is accepted and trusted over prose", () => {
+test("anchor state: plain offering anchor is accepted and trusted over prose", () => {
   const md = emitCardMd(CARD, CHANGELOG);
   // Emitter must write versioned anchors.
-  assert.match(md, /<!-- machine:offering@1 \{/);
+  assert.match(md, /<!-- machine:offering \{/);
   // Parser must read them back into the correct fields.
   const p = parseCardMd(md);
   assert.equal(p.card.offerings[0].name, "Classic Cheese Pizza");
@@ -230,7 +230,7 @@ test("anchor state: offering@1 is accepted and trusted over prose", () => {
 
 test("anchor state: unknown offering version is a hard error", () => {
   const md = emitCardMd(CARD, CHANGELOG);
-  const future = md.replace(/machine:offering@1/g, "machine:offering@99");
+  const future = md.replace(/machine:offering \{/g, "machine:offering@99 {");
   assert.throws(
     () => parseCardMd(future),
     /offering anchor version 99 is unknown/,
@@ -241,7 +241,7 @@ test("anchor state: unknown offering version is a hard error", () => {
 test("anchor state: anchor_missing triggers hard error when prev version had anchors", () => {
   // Simulate a file where all offering anchors have been deleted.
   const md = emitCardMd(CARD, CHANGELOG);
-  const stripped = md.replace(/^<!-- machine:offering@\d+ .*-->$/gm, "");
+  const stripped = md.replace(/^<!-- machine:offering (@\d+ )?.*-->$/gm, "");
   // Previous provenance records anchored offerings.
   const prevProvenance: Record<string, any> = {
     "offerings[0]": { state: "anchored", anchor_version: 1 },
@@ -282,9 +282,9 @@ test("anchor state: prose-only offering is inferred with queued_for_confirmation
 
 // ── voice_dont 3-state tests ─────────────────────────────────────────────────
 
-test("anchor state: voice_dont@1 is accepted and trusted over prose", () => {
+test("anchor state: plain voice_dont anchor is accepted and trusted over prose", () => {
   const md = emitCardMd(CARD, CHANGELOG);
-  assert.match(md, /<!-- machine:voice_dont@1 \{/);
+  assert.match(md, /<!-- machine:voice_dont \{/);
   const p = parseCardMd(md);
   assert.equal(p.card.voice.donts[0], "No corporate speak");
   assert.equal(p.anchorProvenance?.["voice.donts[0]"]?.state, "anchored");
@@ -294,7 +294,7 @@ test("anchor state: voice_dont@1 is accepted and trusted over prose", () => {
 
 test("anchor state: unknown voice_dont version is a hard error", () => {
   const md = emitCardMd(CARD, CHANGELOG);
-  const future = md.replace(/machine:voice_dont@1/g, "machine:voice_dont@99");
+  const future = md.replace(/machine:voice_dont \{/g, "machine:voice_dont@99 {");
   assert.throws(
     () => parseCardMd(future),
     /voice_dont anchor version 99 is unknown/,
@@ -303,9 +303,9 @@ test("anchor state: unknown voice_dont version is a hard error", () => {
 
 // ── Policy 3-state tests ──────────────────────────────────────────────────────
 
-test("anchor state: policy@1 is accepted and trusted over prose", () => {
+test("anchor state: plain policy anchor is accepted and trusted over prose", () => {
   const md = emitCardMd(CARD, CHANGELOG);
-  assert.match(md, /<!-- machine:policy@1 \{/);
+  assert.match(md, /<!-- machine:policy \{/);
   const p = parseCardMd(md);
   assert.equal(p.card.policies[0].topic, "Refunds");
   assert.equal(p.card.policies[0].rule, "ask-human");
@@ -316,7 +316,7 @@ test("anchor state: policy@1 is accepted and trusted over prose", () => {
 
 test("anchor state: unknown policy version is a hard error", () => {
   const md = emitCardMd(CARD, CHANGELOG);
-  const future = md.replace(/machine:policy@1/g, "machine:policy@99");
+  const future = md.replace(/machine:policy \{/g, "machine:policy@99 {");
   assert.throws(
     () => parseCardMd(future),
     /policy anchor version 99 is unknown/,
@@ -325,9 +325,9 @@ test("anchor state: unknown policy version is a hard error", () => {
 
 // ── hour + channel 3-state tests ─────────────────────────────────────────────
 
-test("anchor state: hour@1 is accepted and trusted over prose", () => {
+test("anchor state: plain hour anchor is accepted and trusted over prose", () => {
   const md = emitCardMd(CARD, CHANGELOG);
-  assert.match(md, /<!-- machine:hour@1 \{/);
+  assert.match(md, /<!-- machine:hour \{/);
   const p = parseCardMd(md);
   assert.equal(p.card.operations.hours, "Mon–Fri 11am–9pm");
   assert.equal(p.anchorProvenance?.["operations.hours[0]"]?.state, "anchored");
@@ -337,16 +337,16 @@ test("anchor state: hour@1 is accepted and trusted over prose", () => {
 
 test("anchor state: unknown hour version is a hard error", () => {
   const md = emitCardMd(CARD, CHANGELOG);
-  const future = md.replace(/machine:hour@1/g, "machine:hour@99");
+  const future = md.replace(/machine:hour \{/g, "machine:hour@99 {");
   assert.throws(
     () => parseCardMd(future),
     /hour anchor version 99 is unknown/,
   );
 });
 
-test("anchor state: channel@1 is accepted and trusted over prose", () => {
+test("anchor state: plain channel anchor is accepted and trusted over prose", () => {
   const md = emitCardMd(CARD, CHANGELOG);
-  assert.match(md, /<!-- machine:channel@1 \{/);
+  assert.match(md, /<!-- machine:channel \{/);
   const p = parseCardMd(md);
   assert.equal(p.card.operations.channels[0], "phone");
   assert.equal(p.anchorProvenance?.["operations.channels[0]"]?.state, "anchored");
@@ -356,7 +356,7 @@ test("anchor state: channel@1 is accepted and trusted over prose", () => {
 
 test("anchor state: unknown channel version is a hard error", () => {
   const md = emitCardMd(CARD, CHANGELOG);
-  const future = md.replace(/machine:channel@1/g, "machine:channel@99");
+  const future = md.replace(/machine:channel \{/g, "machine:channel@99 {");
   assert.throws(
     () => parseCardMd(future),
     /channel anchor version 99 is unknown/,
@@ -365,9 +365,9 @@ test("anchor state: unknown channel version is a hard error", () => {
 
 // ── Knowledge 3-state tests ───────────────────────────────────────────────────
 
-test("anchor state: knowledge@1 is accepted and trusted over prose", () => {
+test("anchor state: plain knowledge anchor is accepted and trusted over prose", () => {
   const md = emitCardMd(CARD, CHANGELOG);
-  assert.match(md, /<!-- machine:knowledge@1 \{/);
+  assert.match(md, /<!-- machine:knowledge \{/);
   const p = parseCardMd(md);
   assert.equal(p.card.knowledge[0].title, "Menu");
   assert.equal(p.card.knowledge[0].ref, "https://santinospizzanj.com/menu");
@@ -378,9 +378,9 @@ test("anchor state: knowledge@1 is accepted and trusted over prose", () => {
 
 // ── identity_value 3-state tests ──────────────────────────────────────────────
 
-test("anchor state: identity_value@1 is accepted and trusted over prose", () => {
+test("anchor state: plain identity_value anchor is accepted and trusted over prose", () => {
   const md = emitCardMd(CARD, CHANGELOG);
-  assert.match(md, /<!-- machine:identity_value@1 \{/);
+  assert.match(md, /<!-- machine:identity_value \{/);
   const p = parseCardMd(md);
   assert.equal(p.card.identity.name, "Santino's Pizza");
   assert.equal(p.card.identity.phone, "(732) 721-3163");
@@ -392,7 +392,7 @@ test("anchor state: identity_value@1 is accepted and trusted over prose", () => 
 
 test("anchor state: unknown identity_value version is a hard error", () => {
   const md = emitCardMd(CARD, CHANGELOG);
-  const future = md.replace(/machine:identity_value@1/g, "machine:identity_value@99");
+  const future = md.replace(/machine:identity_value \{/g, "machine:identity_value@99 {");
   assert.throws(
     () => parseCardMd(future),
     /identity_value anchor version 99 is unknown/,

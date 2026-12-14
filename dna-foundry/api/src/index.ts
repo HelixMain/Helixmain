@@ -909,7 +909,7 @@ app.post("/extract", { preHandler: requireAuth }, async (req, reply) => {
     }
     await ensureDirs();
     // Tag format so agent-voice validates cleanly instead of logging a warning.
-    (card as unknown as Record<string, unknown>).format = "business-card/0.1";
+    (card as unknown as Record<string, unknown>).format = "business-card/0.2";
     const cardFile = path.join(CARDS, `${card.id}.json`);
     await fs.writeFile(cardFile, JSON.stringify(card, null, 2));
 
