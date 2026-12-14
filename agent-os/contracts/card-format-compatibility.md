@@ -9,26 +9,42 @@ repo, vendored here as a git submodule at `vendor/card-protocol`.
 
 | `format` | Emits | Reads | Status |
 |---|---|---|---|
-| `business-card/0.1` | legacy helixmain builds only | helixmain compiler (0.2 build), agent-voice, upstream | legacy — still parsed, never emitted |
-| `business-card/0.2` | helixmain `dna-foundry/compiler` (since 2026-12-14) and upstream `card-protocol` | helixmain compiler, upstream `card-protocol` | **current — production** |
+| `business-card/0.1` | legacy helixmain builds only | helixmain compiler, upstream `card-protocol`, OMO API | legacy — still parsed, **never emitted** |
+| `business-card/0.2` | helixmain `dna-foundry/compiler` (since 2026-12-14) and upstream `card-protocol` | helixmain compiler, upstream `card-protocol`, OMO API, dashboard | **current — accepted standard, production** |
 | anything else | — | — | **rejected** |
 
 ## Who enforces what
 
-- **helixmain compiler** — `dna-foundry/compiler/src/card-md-parse.ts`
-  emits `format: business-card/0.1` and rejects any other format at parse time.
+- **helixmain compiler** — `dna-foundry/compiler/src/card-md.ts` emits
+  `format: business-card/0.2`; `card-md-parse.ts` accepts `0.1` and `0.2` and
+  rejects any other format at parse time.
 - **agent-voice** — `src/agent_voice/__main__.py::validate_card_format`
   - format **present and unsupported** → `ValueError`, refuses to load (fail closed)
   - format **absent** (the `card.json` case) → loud `WARNING`, loads anyway
-- **upstream `card-protocol`** accepts both `0.1` and `0.2`. That is the
-  divergence: upstream moved to `0.2` (Tier Annex) while helixmain stays `0.1`.
+- **upstream `card-protocol`** accepts both `0.1` and `0.2`; `0.2` is its current
+  spec. That is no longer a divergence: OMO emits `0.2` as well.
 
-## Why 0.1 (decision A)
+## Why 0.1 (decision A) — superseded 2026-12-14
 
-helixmain emits `0.1` until `0.2` is implemented end-to-end. Onboarding
-previously wrote `0.2`, which the helixmain compiler hard-rejects — two
-"compilers" that could not read each other's output. Owner decision: onboard
+**Status: historical.** Kept because it explains why the emitter once wrote `0.1`,
+and because the decision was right for the state of the code when it was made.
+
+What it said: helixmain emits `0.1` until `0.2` is implemented end-to-end.
+Onboarding previously wrote `0.2`, which the (then) helixmain compiler hard-rejected
+— two "compilers" that could not read each other's output. Owner decision: onboard
 emits `0.1`; the `0.2` Tier Annex stays an upstream draft.
+
+Why it was superseded (owner decision, 2026-12-14):
+
+1. The compiler now **emits** `0.2` and the parser **accepts both**, so `0.2` is the
+   shape that actually exists; `0.1` is a shape that only history writes.
+2. **No company card has been minted**, so nothing external has to migrate. This was
+   the last cheap moment to move.
+3. The acting layer, plural channels and plain anchors had already landed, which is
+   what `0.2` describes.
+
+The `0.2` Tier Annex stays an upstream draft: OMO emits `0.2`'s card shape, not the
+annex.
 
 ## The `format`-absent gap
 

@@ -20,7 +20,7 @@ the only rows that may appear here.
 
 | Contract | File(s) | Version | Consumed by | Last amendment |
 | --- | --- | --- | --- | --- |
-| Business card | `agent-os/contracts/dna-card.json`, `agent-os/contracts/business-card-spec.md`, `agent-os/contracts/card-format-compatibility.md` | `business-card/0.2` emitted, `0.1` and `0.2` parsed; **the spec page still says `0.1`** (drift below) | OMO compiler/api/dashboard, upstream `card-protocol`, agent-voice, OpenBot card agents | 2026-12-14 · `card-md.ts` emits `0.2` and `card-md-parse.ts` accepts both; `api/src/index.ts` stamps `format` on compiled cards |
+| Business card | `agent-os/contracts/dna-card.json`, `agent-os/contracts/business-card-spec.md`, `agent-os/contracts/card-format-compatibility.md` | `business-card/0.2` (accepted standard); `0.1` parsed only | OMO compiler/api/dashboard, upstream `card-protocol`, agent-voice, OpenBot card agents | 2026-12-14 · owner decision: adopt `0.2`; spec retitled, decision A marked superseded |
 | Agent binding record | `agent-os/contracts/openbot-agent-binding.json` | `1` (unversioned in file) | OpenBot platform, helix-agent, OMO (`services/agentBindings.ts`) | 2026-12-14 · `da6bc50` first published; store implemented later without changing the shape |
 | Provider registry | `agent-os/contracts/provider-registry.schema.json`, `agent-os/contracts/provider-registry.md` | `helix.provider-registry/1` | helix-agent, OpenBot dashboard, OMO dashboard + provisioning | 2026-12-14 · `9d1a68e` eleven ambiguities closed, shared-file role rule adopted |
 | Provider config | `agent-os/contracts/openbot-provider-config.json` | `helix.provider-registry/1` (embedded `schema` const) | OpenBot platform | 2026-12-14 · `da6bc50` first published |
@@ -90,25 +90,19 @@ change with the code that reads them, and no outside reader is promised anything
 
 ## Drift this index already found
 
-- **Card format: the pages and the code disagree.** The code emits
-  `business-card/0.2` (`dna-foundry/compiler/src/card-md.ts:143`) and parses both
-  `0.1` and `0.2` (`card-md-parse.ts:422`); the API stamps
-  `format = business-card/0.2` on compiled cards (`dna-foundry/api/src/index.ts:953`).
-  Meanwhile `business-card-spec.md` is titled `business-card/0.1`, and
-  `card-format-compatibility.md` still records decision A ("helixmain emits `0.1`
-  until `0.2` is implemented end-to-end") and states the compiler "rejects any other
-  format at parse time", which is no longer true.
+- **Card format (found 2026-12-14, resolved the same day).** The pages then said
+  `business-card/0.1` while the code emitted `0.2` (`compiler/src/card-md.ts:143`,
+  and `api/src/index.ts:953` stamped it) and the parser accepted both
+  (`card-md-parse.ts:422`). This index recorded the emitting reality and declined to
+  rewrite an owner decision. The owner decided on 2026-12-14: **adopt `0.2`**, because
+  the emitter and parser are already there, no company card has been minted, and the
+  acting layer, plural channels and plain anchors had landed. Actioned as an
+  amendment: `business-card-spec.md` retitled to `0.2` with a "changes from 0.1"
+  section, and decision A kept visible in `card-format-compatibility.md` marked
+  superseded rather than deleted. The history is the point, so it stays.
 
-  This index records the emitting reality and says the pages are stale. It does not
-  rewrite them, because `card-format-compatibility.md` records an **owner decision**
-  and `business-card-spec.md` is the **spec of record**: a steward reconciling an
-  owner decision with the code would be choosing business behaviour on someone else's
-  behalf. The emitter is what production does today, so that is what the row says
-  until an owner decides whether the pages move to `0.2` or the emitter returns to
-  `0.1`. Flagged for Bino.
-
-- **No other disagreement found.** Every other version marker in a file matches its
-  row, and the test refuses to let that drift silently.
+- **No open disagreement.** Every version marker in a file matches its row, and the
+  test refuses to let that drift silently.
 
 ## How to add or amend a contract
 
