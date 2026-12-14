@@ -16,7 +16,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { SidBindingList, ChannelGrantList, CompanyImageList } from '../src/components/ModuleLists.ts'
+import { SidBindingList, ChannelGrantList, CompanyImageList, MemoryKnowledgeList, ToolCatalogueList } from '../src/components/ModuleLists.ts'
 
 const DASHBOARD = join(dirname(fileURLToPath(import.meta.url)), '..')
 const read = (rel) => readFileSync(join(DASHBOARD, rel), 'utf8')
@@ -138,4 +138,65 @@ test('console and network lists render data, empty states and named refusals', a
   const sess = renderToStaticMarkup(createElement(AdminSessionList, { sessions: [{ id: 's1', companyId: 'acme', createdAt: '2026-12-14T00:00:00Z', messages: [{ role: 'user', content: 'secret-prompt' }] }] }))
   assert.match(sess, /1 messages/)
   assert.ok(!sess.includes('secret-prompt'), 'session contents are never rendered in the console')
+})
+
+// --- memory/knowledge + tools (second §11 slice) ------------------------------
+
+test('memory: page fetches the tenant memory endpoint; no fake rows', () => {
+  const src = read('src/pages/MemoryPage.tsx')
+  assert.match(src, /`\/companies\/\$\{companyId\}\/memory`/)
+  assert.doesNotMatch(src, /mock|fixture|hardcod/i)
+})
+
+test('memory list: renders the registry block and card knowledge refs', async () => {
+  const html = renderToStaticMarkup(createElement(MemoryKnowledgeList, {
+    memory: { scope: 'private', namespace: 'acme', retention: 'ttl:30d', adapter: 'sqlite', source: 'tenant' },
+    knowledge: [{ ref: 'kb:pricing', kind: 'doc', title: 'Pricing', chunks: 7 }],
+    cardFound: true,
+  }))
+  assert.match(html, /private/)
+  assert.match(html, /ttl:30d/)
+  assert.match(html, /Pricing/)
+  assert.match(html, /7 chunks/)
+})
+
+test('memory list: unconfigured memory and missing card are named empty states, refused fetch is alert', async () => {
+  const empty = renderToStaticMarkup(createElement(MemoryKnowledgeList, { memory: null, knowledge: null, cardFound: false }))
+  assert.match(empty, /No memory block is configured/)
+  assert.match(empty, /No card found/)
+  const refused = renderToStaticMarkup(createElement(MemoryKnowledgeList, { memory: null, knowledge: null, cardFound: false, errorMessage: 'tenant_mismatch' }))
+  assert.match(refused, /role="alert"/)
+  assert.match(refused, /tenant_mismatch/)
+})
+
+test('tools: page fetches the catalogue endpoint; catalogue renders servers, effects, named states', async () => {
+  const src = read('src/pages/ToolsPage.tsx')
+  assert.match(src, /'\/tools\/catalogue'/)
+  const html = renderToStaticMarkup(createElement(ToolCatalogueList, {
+    catalogue: {
+      source: 'docs/mcp-tool-inventory.md', total: 2, readOnly: 1, consequential: 1,
+      servers: [{ name: 'helix-mcp', tools: [
+        { name: 'dna_get', purpose: 'Fetch a DNA card', inputKeys: ['card_id'], required: ['card_id'], effect: 'read-only' },
+        { name: 'invoke', purpose: 'Submit to gate', inputKeys: ['kind'], required: ['kind'], effect: 'consequential' },
+      ] }],
+    },
+  }))
+  assert.match(html, /helix-mcp/)
+  assert.match(html, /dna_get/)
+  assert.match(html, /read-only/)
+  assert.match(html, /consequential/)
+  const empty = renderToStaticMarkup(createElement(ToolCatalogueList, { catalogue: null }))
+  assert.match(empty, /No tool catalogue reported/)
+  const refused = renderToStaticMarkup(createElement(ToolCatalogueList, { catalogue: null, errorMessage: 'tool_inventory_unavailable' }))
+  assert.match(refused, /role="alert"/)
+  assert.match(refused, /tool_inventory_unavailable/)
+})
+
+test('memory + tools routes and nav tabs are registered', () => {
+  const app = read('src/App.tsx')
+  assert.match(app, /path="memory" element=\{<MemoryPage \/>}/)
+  assert.match(app, /path="tools" element=\{<ToolsPage \/>}/)
+  const nav = read('src/pages/SettingsLayout.tsx')
+  assert.match(nav, /\/settings\/memory/)
+  assert.match(nav, /\/settings\/tools/)
 })

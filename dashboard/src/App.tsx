@@ -19,6 +19,8 @@ import { CommunicationsPage } from './pages/CommunicationsPage'
 import { AvatarMediaPage }    from './pages/AvatarMediaPage'
 import { DevConsolePage }     from './pages/DevConsolePage'
 import { AgentNetworkPage }   from './pages/AgentNetworkPage'
+import { MemoryPage }         from './pages/MemoryPage'
+import { ToolsPage }          from './pages/ToolsPage'
 import { SettingsPage }      from './pages/SettingsPage'
 import { SettingsLayout }    from './pages/SettingsLayout'
 
@@ -66,6 +68,8 @@ export default function App() {
           <Route path="media" element={<AvatarMediaPage />} />
           <Route path="console" element={<DevConsolePage />} />
           <Route path="network" element={<AgentNetworkPage />} />
+          <Route path="memory" element={<MemoryPage />} />
+          <Route path="tools" element={<ToolsPage />} />
         </Route>
 
         {/* Leads — the ACCOUNT OWNER's client acquisition. Deliberately NOT a

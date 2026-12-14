@@ -39,6 +39,8 @@ export function SettingsLayout() {
     { to: '/settings/media',     label: 'Avatar & media', icon: 'layers' },
     { to: '/settings/console',   label: 'Developer console', icon: 'flask' },
     { to: '/settings/network',   label: 'Agent network', icon: 'users' },
+    { to: '/settings/memory',    label: 'Memory & knowledge', icon: 'folder' },
+    { to: '/settings/tools',     label: 'Tools & skills', icon: 'bolt' },
   ]
 
   return (

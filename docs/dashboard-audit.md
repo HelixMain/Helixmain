@@ -215,11 +215,17 @@ Built as real settings screens on existing endpoints (dashboard tests in
 | Developer console | `/settings/console` | `GET /admin/health`, `GET /admin/sessions` (operator-only, refusal named), `GET /health/:companyId` |
 | Agent network | `/settings/network` | `GET /agents` |
 
-Still absent — named gaps, no endpoint exists to wire (no placeholder
-screens built): **memory/knowledge** (no memory read endpoint in the API),
-**tools/skills** (tool catalogue lives in the gatekeeper service, not the
-dashboard API), **marketplace** (no marketplace endpoint; pricing/payment
-stay user-owned decisions). Each needs its endpoint designed first.
+Second slice (same day) added the two endpoints first, then the screens:
+
+| Module | Screen | Endpoint(s) |
+| --- | --- | --- |
+| Memory/knowledge | `/settings/memory` | `GET /companies/:id/memory` — registry memory block (scope/namespace/retention/adapter; null when unconfigured, scope never defaulted) + card knowledge-ref metadata; tenant-isolated (foreign owner 403 `tenant_mismatch`); invalid block refuses as named 500 `memory_config_invalid` |
+| Tools/skills | `/settings/tools` | `GET /tools/catalogue` — parsed live from the generated inventory page (`docs/mcp-tool-inventory.md`, the declaration the drift test keeps equal to the servers; no second list); effect deny-by-default (unclassified = consequential); missing page = named 503 `tool_inventory_unavailable` |
+
+Still absent — **marketplace only**, a named gap with deliberately no
+screen: no marketplace endpoint exists, and prices/payment provider are
+user-owned decisions. 7 of the 8 §11 modules now have real screens;
+marketplace remains blocked on the user decision, not on engineering.
 
 ## Reproduce
 

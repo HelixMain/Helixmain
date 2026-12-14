@@ -110,6 +110,8 @@ import {
   ChannelNotGranted,
 } from "./services/channelGrants";
 import { generateImage, getCompanyImages } from "./services/imageGenerator";
+import { memorySection } from "./services/providerRegistry";
+import { loadToolCatalogue, ToolCatalogueError } from "./services/toolCatalogue";
 import {
   runBattleMode,
   simulateBrand,
@@ -1052,6 +1054,67 @@ app.get("/usage/:companyId", { preHandler: requireAuth }, async (req, reply) => 
   const q = req.query as { period?: string };
   const period = q.period && /^\d{4}-\d{2}$/.test(q.period) ? q.period : undefined;
   return usageLedger().summary(companyId, period);
+});
+
+/**
+ * GET /companies/:id/memory — the company's persisted memory/knowledge
+ * state (MASTER §11): the registry `memory` block resolved for this
+ * tenant (scope/namespace/retention/adapter, null when the tenant has
+ * configured none — scope never defaults) plus the card's knowledge
+ * refs (ref/kind/title/chunk-count only, never chunk content).
+ * Tenant-isolated like /usage; an invalid memory block refuses by name
+ * rather than rendering a guessed scope.
+ */
+app.get("/companies/:id/memory", { preHandler: requireAuth }, async (req, reply) => {
+  const { id } = req.params as { id: string };
+  const auth = (req as AuthCarrier).auth;
+  if (!mayActOnCompany(auth, id))
+    return reply.code(403).send({ ok: false, error: "key does not belong to that company", code: "tenant_mismatch" });
+  let memory: ReturnType<typeof memorySection>;
+  try {
+    memory = memorySection(id);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    return reply.code(500).send({ ok: false, error: msg, code: "memory_config_invalid" });
+  }
+  let knowledge: Array<{ ref: string; kind: string; title: string; chunks: number }> | null = null;
+  let cardFound = false;
+  const cardPath = await findCard(id);
+  if (cardPath) {
+    cardFound = true;
+    try {
+      const card = JSON.parse(await fs.readFile(cardPath, "utf8"));
+      if (Array.isArray(card?.knowledge)) {
+        knowledge = card.knowledge.map((k: any) => ({
+          ref: String(k?.ref ?? ""),
+          kind: String(k?.kind ?? ""),
+          title: String(k?.title ?? ""),
+          chunks: typeof k?.chunks === "number" ? k.chunks : 0,
+        }));
+      }
+    } catch {
+      knowledge = null;
+    }
+  }
+  return reply.code(200).send({ ok: true, companyId: id, memory, knowledge, cardFound });
+});
+
+/**
+ * GET /tools/catalogue — the published MCP tool inventory, parsed
+ * read-only from docs/mcp-tool-inventory.md (the generated declaration
+ * the drift test keeps equal to the servers). Effect is deny-by-default:
+ * only tools the page marks read-only are read-only; unclassified rows
+ * publish as consequential. A missing/unreadable inventory is a named
+ * 503, never an empty list pretending to be a catalogue.
+ */
+app.get("/tools/catalogue", { preHandler: requireAuth }, async (_req, reply) => {
+  try {
+    return reply.code(200).send({ ok: true, catalogue: loadToolCatalogue() });
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    const code = e instanceof ToolCatalogueError ? "tool_inventory_unavailable" : "tool_inventory_error";
+    return reply.code(503).send({ ok: false, error: msg, code });
+  }
 });
 
 app.put("/settings/:orgId", { preHandler: requireAuth }, async (req, reply) => {

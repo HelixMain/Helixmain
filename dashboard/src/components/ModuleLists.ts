@@ -185,3 +185,84 @@ export function AdminSessionList({ sessions, errorMessage }: {
     createElement('strong', null, s.id),
     createElement('span', { style: muted }, `${s.companyId} · ${s.createdAt} · ${s.messages.length} messages`))))
 }
+
+export interface MemorySectionView {
+  scope: string
+  namespace: string
+  retention: string
+  adapter: string | null
+  source: string
+}
+
+export interface KnowledgeRefView {
+  ref: string
+  kind: string
+  title: string
+  chunks: number
+}
+
+export interface CatalogueToolView {
+  name: string
+  purpose: string
+  inputKeys: string[]
+  required: string[]
+  effect: string
+}
+
+export interface ToolCatalogueView {
+  source: string
+  servers: Array<{ name: string; tools: CatalogueToolView[] }>
+  total: number
+  readOnly: number
+  consequential: number
+}
+
+export function MemoryKnowledgeList({ memory, knowledge, cardFound, errorMessage }: {
+  memory: MemorySectionView | null
+  knowledge: KnowledgeRefView[] | null
+  cardFound: boolean
+  errorMessage?: string | null
+}): ReactElement {
+  if (errorMessage) return namedState(`Memory state could not be loaded: ${errorMessage}`, true)
+  const memoryBlock = memory
+    ? createElement('div', null,
+        createElement('div', { style: row }, createElement('strong', null, 'Scope'), createElement('span', null, memory.scope)),
+        createElement('div', { style: row }, createElement('strong', null, 'Namespace'), createElement('span', null, memory.namespace)),
+        createElement('div', { style: row }, createElement('strong', null, 'Retention'), createElement('span', null, memory.retention)),
+        createElement('div', { style: row }, createElement('strong', null, 'Adapter'), createElement('span', null, memory.adapter ?? '(runtime default)')),
+        createElement('div', { style: row }, createElement('span', { style: muted }, `from ${memory.source} layer`)))
+    : namedState('No memory block is configured for this company. The registry memory section is optional and its scope is never defaulted — set one in the tenant provider registry to enable a memory boundary.', false)
+  const knowledgeBlock = !cardFound
+    ? namedState('No card found for this company, so no knowledge refs can be listed. The memory block above is registry state and is shown regardless.', false)
+    : !knowledge || knowledge.length === 0
+      ? namedState('The card carries no knowledge refs yet. Knowledge refs are recorded at extraction (ref/kind/title/chunk count); chunk content itself is not served by this API.', false)
+      : createElement('div', null, knowledge.map((k) => createElement('div', { key: k.ref, style: row },
+          createElement('strong', null, k.title || k.ref),
+          createElement('span', { style: muted }, `${k.kind} · ${k.chunks} chunks · ${k.ref}`))))
+  return createElement('div', null,
+    createElement('h3', { style: { marginTop: 0 } }, 'Memory boundary'),
+    memoryBlock,
+    createElement('h3', null, 'Card knowledge refs'),
+    knowledgeBlock)
+}
+
+export function ToolCatalogueList({ catalogue, errorMessage }: {
+  catalogue: ToolCatalogueView | null
+  errorMessage?: string | null
+}): ReactElement {
+  if (errorMessage) return namedState(`Tool catalogue could not be loaded: ${errorMessage}`, true)
+  if (!catalogue || catalogue.servers.length === 0) {
+    return namedState('No tool catalogue reported. The catalogue is parsed from the published generated inventory (docs/mcp-tool-inventory.md); an empty result here means that declaration was unavailable, not that no tools exist.', false)
+  }
+  const sections = catalogue.servers.map((server) => createElement('div', { key: server.name },
+    createElement('h3', null, `${server.name} (${server.tools.length} tools)`),
+    ...server.tools.map((t) => createElement('div', { key: t.name, style: row },
+      createElement('strong', null, t.name),
+      createElement('span', null, t.effect === 'read-only' ? 'read-only' : 'consequential'),
+      createElement('span', { style: muted }, t.purpose),
+      createElement('span', { style: muted }, `required: ${t.required.join(', ') || 'none'}`),
+      createElement('span', { style: muted }, `keys: ${t.inputKeys.join(', ') || 'none'}`)))))
+  return createElement('div', null,
+    createElement('p', { style: muted }, `${catalogue.total} tools · ${catalogue.readOnly} read-only · ${catalogue.consequential} consequential · source ${catalogue.source} (unclassified tools publish as consequential)`),
+    ...sections)
+}
