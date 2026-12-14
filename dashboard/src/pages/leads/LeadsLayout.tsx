@@ -20,7 +20,7 @@ const TABS: SubTab[] = [
   { to: '/leads/schedule', label: 'Schedule', icon: 'calendar' },
 ]
 
-const STORE_KEY = 'helix_leads_seller'
+// Memory only: no credential or identifier is kept in web storage.
 
 const selectStyle = {
   background: 'rgba(0,0,0,.28)', border: '1px solid var(--line-2)', borderRadius: 9,
@@ -31,7 +31,7 @@ export function LeadsLayout() {
   const { companies, setCompanies } = useHelixStore()
   const [accountId, setAccountId] = useState('')
   const [picked, setPicked] = useState<string>(() => {
-    try { return localStorage.getItem(STORE_KEY) ?? '' } catch { return '' }
+    return ''
   })
 
   // The account owner's identity. A passkey session carries it; the API-key
@@ -49,7 +49,7 @@ export function LeadsLayout() {
 
   function setSellerId(id: string) {
     setPicked(id)
-    try { id ? localStorage.setItem(STORE_KEY, id) : localStorage.removeItem(STORE_KEY) } catch { /* ignore */ }
+    // memory only (state above); nothing is written to web storage
   }
 
   const seller: LeadsSeller | null = useMemo(() => {

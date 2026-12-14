@@ -88,10 +88,49 @@ def companies_dir() -> Path:
 
 
 def secrets_path() -> Path | None:
-    raw = os.environ.get("HELIX_SECRETS_FILE")
+    # Encrypted store only (owner decision 2026-12-14). The plaintext
+    # HELIX_SECRETS_FILE / secrets.json is NEVER read as a fallback.
+    raw = os.environ.get("HELIX_SECRETS_ENC_FILE")
     if raw is not None and raw.strip() == "":
         return None
-    return Path(raw) if raw else Path("/etc/helix/secrets.json")
+    return Path(raw) if raw and raw.strip() else Path("/etc/helix/secrets.enc.json")
+
+
+def _master_key() -> bytes:
+    raw = (os.environ.get("HELIX_SECRETS_KEY") or "").strip()
+    if not raw:
+        raise ValueError("HELIX_SECRETS_KEY is not set")
+    try:
+        return bytes.fromhex(raw) if re.fullmatch(r"[0-9a-fA-F]{64}", raw) else __import__("base64").b64decode(raw, validate=True)
+    except Exception as exc:
+        raise ValueError("HELIX_SECRETS_KEY must decode to 32 bytes") from exc
+
+
+def _read_secret_store() -> dict:
+    """Decrypt the AES-256-GCM envelope in memory. Raises ValueError named
+    (no value) on missing key/file or tampered ciphertext."""
+    path = secrets_path()
+    if path is None or not path.is_file():
+        raise ValueError(f"encrypted secret store not found at {path}")
+    try:
+        import base64 as _b64
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        env = json.loads(path.read_text())
+        if env.get("version") != 1 or env.get("alg") != "aes-256-gcm":
+            raise ValueError("encrypted secret store envelope is malformed")
+        key = _master_key()
+        if len(key) != 32:
+            raise ValueError("HELIX_SECRETS_KEY must decode to exactly 32 bytes")
+        ct = _b64.b64decode(env["ciphertext"]) + _b64.b64decode(env["tag"])
+        plain = AESGCM(key).decrypt(_b64.b64decode(env["iv"]), ct, None)
+        blob = json.loads(plain.decode("utf8"))
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError("encrypted secret store could not be decrypted (wrong key or tampered ciphertext)") from exc
+    if not isinstance(blob, dict):
+        raise ValueError("decrypted secret store must be a JSON object")
+    return blob
 
 
 def _load_json(path: Path, label: str) -> dict[str, Any]:
@@ -608,18 +647,13 @@ def lookup_ref(ref: str | None) -> str:
         except OSError:
             return ""
     if ref.startswith("secret://"):
-        # A secret reference stays a secret reference. With no store configured this
-        # returns empty (the caller then reports "did not resolve"); it is NEVER
-        # reinterpreted as an env var name, because a guess that happens to match an
-        # unrelated variable is a credential swap nobody would notice.
-        path = secrets_path()
-        if path is None or not path.is_file():
-            return ""
+        # Encrypted store only; fail closed (empty) on any problem. Never the
+        # plaintext file, never an env var guessed from the ref name.
         try:
-            blob = json.loads(path.read_text())
-        except (OSError, json.JSONDecodeError):
+            blob = _read_secret_store()
+        except Exception:
             return ""
-        value = blob.get(ref) if isinstance(blob, dict) else ""
+        value = blob.get(ref)
         return value if isinstance(value, str) else ""
     return ""
 

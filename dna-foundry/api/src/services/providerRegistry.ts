@@ -4,6 +4,7 @@
  * Registry files carry credential_ref only. This module never returns a secret.
  */
 import * as fs from "fs";
+import { hasSecretRef, resolveSecretRef, SecretStoreError } from "./secretStore";
 import * as path from "path";
 
 export const REGISTRY_SCHEMA = "helix.provider-registry/1";
@@ -128,10 +129,12 @@ function companiesDir(): string {
     || "/etc/helix/companies";
 }
 
+// Encrypted store only (owner decision 2026-12-14). The legacy plaintext
+// HELIX_SECRETS_FILE / /etc/helix/secrets.json is NEVER read as a fallback.
 function secretsPath(): string | null {
-  const raw = process.env.HELIX_SECRETS_FILE;
+  const raw = process.env.HELIX_SECRETS_ENC_FILE;
   if (raw !== undefined && raw.trim() === "") return null;
-  return raw && raw.trim() ? raw : "/etc/helix/secrets.json";
+  return raw && raw.trim() ? raw : "/etc/helix/secrets.enc.json";
 }
 
 function rejectRawSecrets(node: Json, where: string): void {
@@ -529,18 +532,24 @@ export function memorySection(tenant?: string): MemorySection | null {
 export function hasCredential(ref: string | null): boolean {
   if (!ref) return false;
   if (ref.startsWith("env:")) return Boolean(process.env[ref.slice(4)]);
-  if (ref.startsWith("secret://")) {
-    const file = secretsPath();
-    if (!file || !fs.existsSync(file)) return false;
-    try {
-      const blob = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
-      return typeof blob[ref] === "string" && blob[ref] !== "";
-    } catch {
-      return false;
-    }
-  }
+  if (ref.startsWith("secret://")) return hasSecretRef(ref);
   return false;
 }
+
+/** Resolve a credential ref to its value (in memory only). A secret:// ref
+ *  whose encrypted store cannot be read refuses with a NAMED error naming
+ *  the ref only — never a value, never a plaintext fallback, never a
+ *  silently chosen default provider. */
+export function resolveCredential(ref: string | null): string {
+  if (!ref) throw new RegistryError("credential_ref is empty; refusing to pick a default provider");
+  if (ref.startsWith("env:")) { const v = process.env[ref.slice(4)]; if (!v) throw new RegistryError(`credential ref ${ref} did not resolve`); return v; }
+  if (ref.startsWith("secret://")) {
+    try { return resolveSecretRef(ref); }
+    catch (e) { if (e instanceof SecretStoreError) throw new RegistryError(e.message); throw e; }
+  }
+  throw new RegistryError(`credential ref ${ref} is not resolvable from the encrypted store`);
+}
+export { secretsPath as _encryptedSecretsPath };
 
 export function activeSubscriptions(tenant?: string): SubscriptionView[] {
   let chosen: Json[] | null = null;

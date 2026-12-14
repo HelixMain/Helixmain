@@ -7,21 +7,16 @@ import { Icon } from './Icon'
  * card page. Streams deltas as they arrive; shows a thinking indicator; and turns
  * an offline agent into a clear state instead of a spinner that never ends.
  *
- * History is kept per card for the session (sessionStorage), so switching tabs and
+ * History is kept per card in MEMORY only (no web storage), so switching tabs and
  * coming back does not lose the conversation.
  */
 
 type Msg = { role: 'user' | 'agent' | 'error'; text: string }
 
-const storeKey = (id: string) => `helix.agentchat.${id}`
+const memoryHistory = new Map<string, Msg[]>() // memory only: nothing in web storage
 
 function loadHistory(id: string): Msg[] {
-  try {
-    const raw = sessionStorage.getItem(storeKey(id))
-    return raw ? (JSON.parse(raw) as Msg[]) : []
-  } catch {
-    return []
-  }
+  return memoryHistory.get(id) ?? []
 }
 
 export function AgentChat({ companyId, name }: { companyId: string; name: string }) {
@@ -37,7 +32,7 @@ export function AgentChat({ companyId, name }: { companyId: string; name: string
 
   // Persist per card.
   useEffect(() => {
-    try { sessionStorage.setItem(storeKey(companyId), JSON.stringify(msgs)) } catch { /* quota */ }
+    memoryHistory.set(companyId, msgs)
   }, [companyId, msgs])
 
   useEffect(() => {

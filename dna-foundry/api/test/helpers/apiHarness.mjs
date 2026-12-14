@@ -53,6 +53,8 @@ export async function startApi(extraEnv = {}) {
       HELIX_OPERATOR_KEYS: join(root, "operator-keys.json"),
       HELIX_AUDIT_PATH: join(root, "audit.jsonl"),
       HELIX_SECRETS_ENC_FILE: join(root, "secrets.enc.json"),
+      HELIX_SECRETS_KEY: "ab".repeat(32),
+      HELIX_IDENTITY_KEY_DIR: join(root, "identity"),
       HELIX_IDENTITY_KEY_FILE: join(root, "identity-key.json"),
       HELIX_PENDING_DIR: join(root, "pending"),
       HELIX_ASSETS_PATH: join(root, "assets"),
