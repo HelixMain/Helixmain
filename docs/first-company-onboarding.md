@@ -19,8 +19,9 @@ key source.** No company exists until the user names one. Do not invent one,
 and never put a raw key in this repo (registry takes `credential_ref` only).
 
 Host assumed below: Contabo VPS `vmi3841448` via `ssh contabo-vps` (root),
-OMO checkout at `/opt/helixmain/repos/OMO`. Everything loopback-only; nothing
-is exposed publicly by this sequence.
+OMO checkout at `/opt/helixmain/repos/OMO`. The services this sequence
+starts are loopback-only (see the authoritative port table in
+`docs/install-and-recovery.md`); nothing is exposed publicly by this sequence.
 
 ## 0. Inputs needed from the user (via Bino)
 
