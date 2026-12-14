@@ -36,6 +36,13 @@ HELIX_ENVIRONMENT=dev python3 infra/deploy_omo.py restart
 6. Write state `{previous, current, environment, deployed_at}` and print
    `DEPLOYED commit=… previous=… environment=…`.
 
+**Rollback note:** at commits older than this script's introduction the
+file does not exist in-tree; run it from a copy extracted from the
+previous commit (`git show <previous>:infra/deploy_omo.py > /tmp/deploy_omo.py`,
+then `OMO_DEPLOY_TARGET=<checkout> python3 /tmp/deploy_omo.py rollback`),
+exactly as the 2026-12-14 live proof below did. From this commit onward
+the in-tree path works.
+
 **Rollback** reads the state file (`no_previous_deploy` if absent),
 checks out `previous`, rebuilds, restarts, health-proves, then *swaps*
 state — so a rollback of a rollback works. A failed rollback restores
