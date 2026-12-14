@@ -84,7 +84,10 @@ cat > /etc/helix/companies/<slug>/providers.json <<'JSON'
         "model":"<provider model>","credential_ref":"env:<KEY_ENV_NAME>"}}}
 JSON
 # put the actual key ONLY in the protected env the unit reads (never in git):
-#   /etc/helix/companies/<slug>/env  (already 0600) or /etc/helix/secrets.json (0600)
+#   /etc/helix/companies/<slug>/env  (already 0600), via env:<NAME> refs; or the
+#   encrypted store /etc/helix/secrets.enc.json (0600) via secret:// refs, with the
+#   32-byte master key only in HELIX_SECRETS_KEY (see docs/secret-store.md). Plaintext
+#   /etc/helix/secrets.json is legacy input for the one-time migration, never read at runtime.
 ```
 
 Changing provider later = editing this file's `base_url`/`model`/

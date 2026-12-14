@@ -167,7 +167,7 @@ def count_from(out: str, label: str) -> str:
 
 def phase_clean(work: Path) -> Path:
     fresh = work / "fresh-head"; archive("HEAD", fresh)
-    check("clean: git archive HEAD", fresh.exists())
+    check("clean: fresh clone of HEAD", fresh.exists())
     venv = fresh / ".venv-check"
     code, out = run([sys.executable, "-m", "venv", str(venv)], timeout=300)
     check("clean: python3 -m venv", code == 0, tail(out))
@@ -216,7 +216,11 @@ def phase_upgrade(work: Path, head_tree: Path) -> None:
     if code0 != 0: return
     archive(PREV_REF, prev_root)
     for rel in ("dna-foundry/compiler", "dna-foundry/api"):
-        check(f"upgrade: prev deps {rel}", npm_ci(prev_root, rel))
+        # prev lockfile is stale (the clean phase proved it; HEAD regenerated it),
+        # so the prev tree installs with npm install, exactly as an operator of
+        # that era would have had to.
+        code_i, out_i = run(["npm", "install", "--no-audit", "--no-fund"], cwd=prev_root / rel, timeout=900)
+        check(f"upgrade: prev deps {rel} (npm install; prev lockfile stale)", code_i == 0, tail(out_i))
     code, out = run(["npm", "run", "build"], cwd=prev_root / "dna-foundry/compiler", timeout=600)
     check("upgrade: prev compiler build", code == 0, tail(out))
     code, out = run(["npm", "run", "build"], cwd=prev_root / "dna-foundry/api", timeout=600)
@@ -254,8 +258,8 @@ def phase_upgrade(work: Path, head_tree: Path) -> None:
             llm = (body.get("registry", {}).get("providers", {}) or {}).get("llm", {})
             check("upgrade: prev encrypted store resolves (hasCredential)", llm.get("hasCredential") is True, f"hasCredential={llm.get('hasCredential')}")
             check("upgrade: prev tenant registry preserved", llm.get("model") == "test-model", f"model={llm.get('model')}")
-        st, body = api2.req("GET", f"/cards/dna_upgradecheck1?orgId={slug}", headers=owner)
-        check("upgrade: prev card file readable", st == 200, f"status={st}")
+        st, body = api2.req("GET", f"/cards/{slug}", headers=owner)
+        check("upgrade: prev card file readable", st == 200 and body.get("id") == "dna_upgradecheck1", f"status={st} id={body.get('id') if isinstance(body, dict) else body}")
     finally:
         api2.stop()
 
