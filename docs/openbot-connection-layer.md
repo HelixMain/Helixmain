@@ -33,7 +33,7 @@ only**, never secret values.
 | 13 | sid-render-adapters | Yes | Python adapters (`sid_render_adapters/`); includes FLUX render adapter per its repo description | No UI |
 | 14 | sid-saas | Yes | React/Vite app + `server/bridge.mjs`; scripts `dev`, `build`, `test`, `bridge`. Env names: `SID_CLI_BIN`, `SID_TEMPLATE_INDEX`, `VITE_SID_CREATOR_SID`, `VITE_SID_LIBRARY_API_BASE`, `VITE_SID_LIBRARY_MODE` | **True dashboard #2** — template search/detail app |
 | 15 | iranti | **No** — not in `business/repos/` | Not verified from a local checkout (Rust per AGENT-CHECKLIST). Do not assume an interface until its steward confirms one | Unknown locally |
-| 16 | openbot | **No** — not in `business/repos/`; it is the running product hosting these agents | The connection layer itself: agent messaging, MCP server hosting, routines, sites. Reached as OpenBot, not as a folder in `business/repos/` | Its own full product frontend |
+| 16 | openbot | **No** locally — not in `business/repos/`; a separate HelixMain fork instance is deployed on Contabo (see below), distinct from the local instance hosting these agents | The connection layer itself: agent messaging, MCP server hosting, routines, sites. Reached as OpenBot, not as a folder in `business/repos/` | Its own full product frontend |
 
 Frontend summary (checked 2026-12-14): exactly **2 true dashboards**
 (OMO `dashboard/`, sid-saas), **2 non-dashboard frontends** (Agent-Mesh
@@ -99,6 +99,46 @@ How it connects (from the code, not assumed):
   under `/dashboard/`). An OpenBot Sites embed of `dist/` is possible but
   **not** proven — do not claim it until someone hosts it and clicks it.
 
+## OpenBot fork instance on Contabo (Helixmain's own, separate instance)
+
+Deployed 2026-12-14 on Contabo `vmi3841448` via `ssh contabo-vps`. This is
+**not** the local instance Bino runs in: no data, keys, logins or workspace
+were copied from it.
+
+- **Path / commit:** cloned from `https://github.com/HelixMain/openbot.git`
+  into `/opt/helixmain/repos/openbot` at commit
+  `865fa236851d5b01ac1e6a845925e9cc6edca8c9` (0.81.3). No fork code edited
+  (tracked tree clean on the host).
+- **Build:** isolated toolchains only — Node 24 and bun 1.4.2 under
+  `/opt/helixmain/tools/` (system Node 22 untouched). `bun install
+  --frozen-lockfile` (1592 packages), then the fork's own CI recipe
+  `bun run dist:linux` → `dist/OpenBot-0.81.3-x86_64.AppImage` (249 MB).
+  Build/install logs: `/opt/helixmain/logs/openbot-{build,dist,install2}.log`
+  on the host. (First install attempt with the `linux-unpacked` tree failed
+  with `The release has no version.` — the setup script reads the version
+  from the AppImage `.desktop` file, so install ran from the extracted
+  AppImage at `dist/extracted`; a path choice, not a code change.)
+- **Install / unit:** installed with the AppImage's own
+  `resources/hosting/openbot-server-setup` — own system user `openbot`, own
+  home/data dir `/var/lib/openbot`, installed tree `/opt/OpenBot`.
+  `openbot.service` is **active and enabled at boot** (restart-proven).
+  `openbot-update.timer` was deliberately stopped + disabled so hourly
+  upstream (nightly-labs) updates cannot silently replace this pinned fork
+  build; `openbot status` currently notes an upstream 0.89.0 is staged —
+  do not run `openbot update` without a Bino decision.
+- **Loopback only (no fixed UI port by design):** the packaged server binds
+  only `127.0.0.1`. The chosen "port" is therefore app-assigned per start,
+  not a fixed one: observed `127.0.0.1:28417` (sign-in callback listener;
+  `curl` → 404 sign-in page) and a random Team API port (`curl` → 401
+  `{"error":"unauthorized"}`, token required). The setup page was **not**
+  enabled: in code it is container-only and binds `0.0.0.0`. ufw unchanged
+  (SSH only); nothing public. Existing services untouched and still active
+  loopback-only: mesh-voice `127.0.0.1:10001`, agent-voice `127.0.0.1:8011`
+  (`/health` ok), FreeSWITCH `127.0.0.1:5062` + `8021`.
+- **Own status** (`sudo -u openbot openbot status`): `OpenBot 0.81.3,
+  Account: signed out. Server: unconfigured.` Host record appended to
+  `/opt/helixmain/STATUS.md`.
+
 ## Still blocked on the user (not faked, not guessed)
 
 1. **First real company name** — no real company has been named, so no
@@ -111,3 +151,13 @@ How it connects (from the code, not assumed):
    proven loopback-only on Contabo (FreeSWITCH, gateway commented out,
    zero credentials); a real trunk needs the user's carrier account and
    number approval.
+4. **Contabo OpenBot sign-in** — the deployed fork instance is signed out
+   on purpose: real use needs its own sign-in (`sudo -u openbot openbot
+   login`, email code). Never copy the local instance's session, keys or
+   logins into it.
+5. **Contabo OpenBot provider/model connection** — after sign-in, connect
+   a provider in the app; keys stay in that instance's own keyring/config
+   (env/config names only in reports, never values, never in git).
+6. **TLS/domain decision** — required before any public exposure of the
+   Contabo instance. Until then it stays loopback-only; the container
+   setup page (binds `0.0.0.0` in code) must not be enabled on the host.
