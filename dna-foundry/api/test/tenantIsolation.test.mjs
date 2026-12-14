@@ -15,7 +15,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { writeFileSync, existsSync } from "node:fs";
+import { writeFileSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { startApi, client } from "./helpers/apiHarness.mjs";
 import { newCredential, registrationResponse } from "./helpers/virtualAuthenticator.mjs";
@@ -288,6 +288,7 @@ test("emit the probed route list for the matrix doc", async () => {
     public_route: PUBLIC_ROUTES.has(`${r.method} ${r.path}`) || undefined,
     reason: PUBLIC_ROUTES.get(`${r.method} ${r.path}`),
   }));
+  mkdirSync(join(import.meta.dirname, "out"), { recursive: true }); // a clean checkout has no out/ dir
   writeFileSync(join(import.meta.dirname, "out", "routes.generated.json"), JSON.stringify(routes, null, 2));
   assert.ok(routes.length > 100);
 });
