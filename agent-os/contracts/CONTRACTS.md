@@ -57,6 +57,7 @@ the document (the same fail-closed rule as the fields themselves).
 
 | Date | Commit | Contract | What changed |
 | --- | --- | --- | --- |
+| 2026-12-14 | `9095130` | Binding record, company record | Required `"version": 1` added to both; the store writes it and refuses a record with an unknown or absent version; the schemas enforce it and a JSON Schema validator proves it in the test. |
 | 2026-12-14 | `eb2e8ea` | Business card | Owner decision: adopt `business-card/0.2`. Spec retitled with "changes from 0.1" (seven acting keys, canonical JSON field names, plural channels, plain anchors, `previous_version`); decision A marked superseded; `0.1` remains parsed, never emitted. |
 | 2026-12-14 | `9d1a68e` | Provider registry | Required `schema`; unknown fields refused at every level; slots at `providers.<role>`; `tiers` an ordered object; `fallback` singular; `scopes` two levels; `tenant` a company id; derived refs use `id`; memory scope/namespace required; `secret://` never translated to an env name; roles carried at load and refused at selection. |
 | 2026-12-14 | `da6bc50` | Binding record, provider config, company record | Three schemas published for the authenticated OpenBot API. |
