@@ -35,6 +35,13 @@ import {
 import { aiGateway } from "./services/aiGateway";
 import { loadChangelog, verifyChain, changelogToMarkdown, appendChange, diffCards } from "./services/changelog";
 import {
+  bindAgent,
+  getBinding,
+  listBindings,
+  refreshBinding,
+  revokeBinding,
+} from "./services/agentBindings";
+import {
   callerKey,
   chargeBudget,
   countSession,
@@ -1670,6 +1677,62 @@ app.get("/agent/config/:companyId", { preHandler: requireAuth }, async (req, rep
 // The changelog says WHICH fields moved; a revision is the card itself, hash
 // verified with the compiler's own functions, so an owner can go back to a state
 // that provably existed. Revert appends and leaves a sealed receipt.
+
+// ── Company -> agent bindings ───────────────────────────────────────────────
+// Paths are the contract's (docs/contracts/openbot-api.md §2): /companies/:id/agents
+// for list and create, plus /refresh and /revoke, which the contract does not name
+// yet and which are additive.
+// The contract (agent-os/contracts/openbot-agent-binding.json) requires a card
+// version + hash on every binding. They are captured at bind time and `stale` is
+// computed on read against the card on disk, so "this agent is grounded on an old
+// card" is a visible state rather than a difference nobody checks.
+
+app.get("/companies/:id/agents", { preHandler: requireAuth }, async (req, reply) => {
+  const { id } = req.params as { id: string };
+  return reply.code(200).send({ ok: true, bindings: listBindings(HELIX_COMPANIES, id) });
+});
+
+app.get("/companies/:id/agents/:bindingId", { preHandler: requireAuth }, async (req, reply) => {
+  const { id, bindingId } = req.params as { id: string; bindingId: string };
+  const binding = getBinding(HELIX_COMPANIES, id, bindingId);
+  if (!binding) return reply.code(404).send({ ok: false, error: "binding not found" });
+  return reply.code(200).send({ ok: true, binding });
+});
+
+app.post("/companies/:id/agents", { preHandler: [requireAuth, requireOwner] }, async (req, reply) => {
+  const { id } = req.params as { id: string };
+  const body = (req.body ?? {}) as {
+    agent_id?: string;
+    runtime?: string;
+    role?: string;
+    channels?: string[];
+  };
+  const out = bindAgent(HELIX_COMPANIES, id, body);
+  if (!out.ok) return reply.code(out.code).send({ ok: false, error: out.error });
+  return reply.code(out.created ? 201 : 200).send({ ok: true, binding: out.value });
+});
+
+app.post(
+  "/companies/:id/agents/:bindingId/refresh",
+  { preHandler: [requireAuth, requireOwner] },
+  async (req, reply) => {
+    const { id, bindingId } = req.params as { id: string; bindingId: string };
+    const out = refreshBinding(HELIX_COMPANIES, id, bindingId);
+    if (!out.ok) return reply.code(out.code).send({ ok: false, error: out.error });
+    return reply.code(200).send({ ok: true, binding: out.value });
+  },
+);
+
+app.post(
+  "/companies/:id/agents/:bindingId/revoke",
+  { preHandler: [requireAuth, requireOwner] },
+  async (req, reply) => {
+    const { id, bindingId } = req.params as { id: string; bindingId: string };
+    const out = revokeBinding(HELIX_COMPANIES, id, bindingId);
+    if (!out.ok) return reply.code(out.code).send({ ok: false, error: out.error });
+    return reply.code(200).send({ ok: true, binding: out.value });
+  },
+);
 
 // ── Public bundle: promotion, demotion, verification ────────────────────────
 // What a customer-facing agent may say. Compiled from the card (whitelist only),

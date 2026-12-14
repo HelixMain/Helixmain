@@ -65,6 +65,10 @@ Rules that make this safe rather than polite:
 proposed**: operator key + `X-OpenBot-Binding: 1`) with a binding body minus
 `binding_id`/`created_at` → `201` with the stored binding.
 
+Implemented in `dna-foundry/api/src/services/agentBindings.ts` and documented in
+[../agent-bindings.md](../agent-bindings.md); `refresh` and `revoke` are additive
+sub-routes of the binding.
+
 Binding semantics that the contract fixes:
 
 - A binding names `card_version` + `card_hash`. It answers only on the card it

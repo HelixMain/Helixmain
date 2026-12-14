@@ -4,76 +4,189 @@
   "title": "Per-tenant provider registry",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema", "providers"],
+  "required": [
+    "schema",
+    "providers"
+  ],
   "properties": {
-    "schema": { "const": "helix.provider-registry/1" },
-    "tenant": { "type": ["string", "null"] },
+    "schema": {
+      "const": "helix.provider-registry/1"
+    },
+    "tenant": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "providers": {
       "type": "object",
-      "additionalProperties": { "$ref": "#/$defs/slot" },
+      "additionalProperties": {
+        "$ref": "#/$defs/slot"
+      },
       "properties": {
-        "llm": { "$ref": "#/$defs/slot" },
-        "image": { "$ref": "#/$defs/slot" },
-        "video": { "$ref": "#/$defs/slot" },
-        "jingle": { "$ref": "#/$defs/slot" },
-        "speech_tts": { "$ref": "#/$defs/slot" },
-        "speech_stt": { "$ref": "#/$defs/slot" },
-        "embeddings": { "$ref": "#/$defs/slot" },
-        "memory": { "$ref": "#/$defs/slot" },
-        "telephony": { "$ref": "#/$defs/slot" }
+        "llm": {
+          "$ref": "#/$defs/slot"
+        },
+        "image": {
+          "$ref": "#/$defs/slot"
+        },
+        "video": {
+          "$ref": "#/$defs/slot"
+        },
+        "jingle": {
+          "$ref": "#/$defs/slot"
+        },
+        "speech_tts": {
+          "$ref": "#/$defs/slot"
+        },
+        "speech_stt": {
+          "$ref": "#/$defs/slot"
+        },
+        "embeddings": {
+          "$ref": "#/$defs/slot"
+        },
+        "memory": {
+          "$ref": "#/$defs/slot"
+        },
+        "telephony": {
+          "$ref": "#/$defs/slot"
+        }
       }
     },
     "scopes": {
       "type": "object",
       "additionalProperties": {
         "type": "object",
-        "additionalProperties": { "$ref": "#/$defs/slot" }
+        "additionalProperties": {
+          "$ref": "#/$defs/slot"
+        }
       }
     },
     "subscriptions": {
       "type": "array",
-      "items": { "$ref": "#/$defs/subscription" }
+      "items": {
+        "$ref": "#/$defs/subscription"
+      }
     }
   },
   "$defs": {
     "slot": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["adapter"],
+      "required": [
+        "adapter"
+      ],
       "properties": {
-        "adapter": { "type": "string", "minLength": 1 },
-        "base_url": { "type": "string" },
-        "model": { "type": "string" },
-        "tier": { "type": "string" },
+        "adapter": {
+          "type": "string",
+          "minLength": 1
+        },
+        "base_url": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "tier": {
+          "type": "string"
+        },
         "tiers": {
           "type": "object",
-          "additionalProperties": { "type": "string" }
+          "additionalProperties": {
+            "type": "string"
+          }
         },
         "fallback": {
+          "description": "Ordered alternatives for the same role. A string is a model name on the same adapter; an object may also disable itself or restrict capabilities, so a fallback can be 'the next model' or 'the same model on the tier that still has quota'.",
           "type": "array",
-          "items": { "type": "string" }
+          "items": {
+            "oneOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "model"
+                ],
+                "properties": {
+                  "model": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "capabilities": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "tier": {
+                    "type": "string"
+                  }
+                }
+              }
+            ]
+          }
         },
         "credential_ref": {
-          "type": ["string", "null"],
+          "type": [
+            "string",
+            "null"
+          ],
           "pattern": "^(env:[A-Z_][A-Z0-9_]*|secret://[A-Za-z0-9_./:-]+|derived:[a-z0-9-]+)$"
         },
-        "relays": { "type": "string" },
-        "bridge": { "type": "string" }
+        "relays": {
+          "type": "string"
+        },
+        "bridge": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Default true. False means this slot is deliberately off in this layer: selection skips it, and a role with no enabled candidate refuses by name rather than using it."
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*\\.[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)?$"
+          },
+          "description": "Port-scoped capability names this slot serves (card-protocol grammar: <port>.<verb>[.<noun>]). Absent means 'the slot does not restrict itself'; an empty list means 'it serves nothing', which is a way to disable a capability without disabling the provider."
+        }
       }
     },
     "subscription": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "credential_ref"],
+      "required": [
+        "id",
+        "credential_ref"
+      ],
       "properties": {
-        "id": { "type": "string" },
-        "label": { "type": "string" },
-        "price_usd": { "type": "number" },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "price_usd": {
+          "type": "number"
+        },
         "credential_ref": {
-          "type": ["string", "null"],
+          "type": [
+            "string",
+            "null"
+          ],
           "pattern": "^(env:[A-Z_][A-Z0-9_]*|secret://[A-Za-z0-9_./:-]+|derived:[a-z0-9-]+)$"
         },
-        "enabled": { "type": "boolean" }
+        "enabled": {
+          "type": "boolean"
+        }
       }
     }
   }

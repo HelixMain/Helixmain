@@ -13,6 +13,8 @@ credential_ref (env:NAME, secret://..., or derived:...). Raw keys in a
 registry file fail closed.
 
     provider_registry.py --role llm [--tenant SLUG] [--format json|tsv]
+    provider_registry.py --role llm --select [--capability llm.chat]
+    provider_registry.py --health [--role llm] [--tenant SLUG]
     provider_registry.py --role llm --tenant SLUG --write-fragment PATH
 
 --write-fragment writes three lines (base_url, model, key) mode 0600.
@@ -42,8 +44,9 @@ RAW_SECRET_RE = re.compile(r"(sk-[A-Za-z0-9]|nsec1|-----BEGIN)")
 LEGACY_REFS = {"env:LLM_API_KEY", "env:DEEPSEEK_API_KEY", "env:DEEPSEEK_KEY", None}
 SLOT_KEYS = {
     "adapter", "base_url", "model", "tier", "tiers", "fallback",
-    "credential_ref", "relays", "bridge",
+    "credential_ref", "relays", "bridge", "enabled", "capabilities",
 }
+FALLBACK_KEYS = {"model", "enabled", "capabilities", "tier"}
 
 
 class RegistryError(Exception):
@@ -149,6 +152,57 @@ def load_layers(tenant: str | None = None) -> list[tuple[str, dict[str, Any]]]:
     return layers
 
 
+def normalize_fallback(entries: Any) -> list[dict[str, Any]]:
+    """One shape for fallback entries: {model, enabled, capabilities}.
+
+    A plain string is the common case (another model on the same adapter); an
+    object is what an operator needs when the alternative must also be disabled or
+    restricted to some capabilities. Normalising here means selection never has to
+    care which form the file used.
+    """
+    out: list[dict[str, Any]] = []
+    if entries is None:
+        return out
+    if not isinstance(entries, list):
+        _die("fallback must be a list")
+    for item in entries:
+        if isinstance(item, str):
+            if not item:
+                _die("fallback entries cannot be empty strings")
+            out.append({"model": item, "enabled": True, "capabilities": None})
+            continue
+        if not isinstance(item, dict):
+            _die("fallback entries must be strings or objects")
+        unknown = set(item) - FALLBACK_KEYS
+        if unknown:
+            _die(f"fallback entry has unsupported fields {sorted(unknown)}")
+        model = item.get("model")
+        if not isinstance(model, str) or not model:
+            _die("fallback object entries need a model")
+        caps = item.get("capabilities")
+        if caps is not None and not isinstance(caps, list):
+            _die("fallback capabilities must be a list")
+        out.append({
+            "model": model,
+            "enabled": item.get("enabled", True) is not False,
+            "capabilities": caps,
+        })
+    return out
+
+
+def _slot_enabled(merged: dict[str, Any]) -> bool:
+    return merged.get("enabled", True) is not False
+
+
+def _slot_capabilities(merged: dict[str, Any]) -> list[str] | None:
+    caps = merged.get("capabilities")
+    if caps is None:
+        return None
+    if not isinstance(caps, list):
+        _die("capabilities must be a list")
+    return caps
+
+
 def resolve_role(
     role: str,
     tenant: str | None = None,
@@ -182,11 +236,90 @@ def resolve_role(
         "base_url": merged.get("base_url"),
         "model": model,
         "tier": tier,
-        "fallback": list(merged.get("fallback") or []),
+        "fallback": normalize_fallback(merged.get("fallback")),
         "credential_ref": merged.get("credential_ref"),
+        "enabled": _slot_enabled(merged),
+        "capabilities": _slot_capabilities(merged),
         "source": source,
         "tenant": tenant,
     }
+
+
+class SelectionError(RegistryError):
+    """No candidate can serve this request. Carries a card-protocol code so a
+    caller can decide without parsing English."""
+
+    def __init__(self, code: str, message: str, *, role: str, capability: str | None, skipped: list[dict[str, Any]]):
+        super().__init__(message)
+        self.code = code
+        self.role = role
+        self.capability = capability
+        self.skipped = skipped
+
+
+def select(
+    role: str,
+    tenant: str | None = None,
+    capability: str | None = None,
+    aspect: str | None = None,
+) -> dict[str, Any]:
+    """Pick the first candidate that is enabled AND declares the capability.
+
+    Selection is explicit about refusals, because the alternative is a fallback
+    that quietly uses a disabled provider (spending money the operator turned off)
+    or answers a capability it never claimed. When nothing qualifies, the error
+    names the capability and lists why each candidate was skipped.
+    """
+    slot = resolve_role(role, tenant=tenant, aspect=aspect)
+    candidates: list[dict[str, Any]] = [{
+        "model": slot.get("model"),
+        "tier": slot.get("tier"),
+        "enabled": slot.get("enabled", True),
+        "capabilities": slot.get("capabilities"),
+        "kind": "primary",
+    }]
+    for entry in slot.get("fallback") or []:
+        candidates.append({**entry, "tier": entry.get("tier"), "kind": "fallback"})
+
+    skipped: list[dict[str, Any]] = []
+    for candidate in candidates:
+        model = candidate.get("model")
+        if candidate.get("enabled") is False:
+            skipped.append({"model": model, "reason": "disabled"})
+            continue
+        caps = candidate.get("capabilities")
+        if capability and caps is not None and capability not in caps:
+            skipped.append({"model": model, "reason": "capability_missing", "declared": list(caps)})
+            continue
+        return {
+            "role": role,
+            "adapter": slot.get("adapter"),
+            "base_url": slot.get("base_url"),
+            "model": model,
+            "tier": candidate.get("tier"),
+            "credential_ref": slot.get("credential_ref"),
+            "capability": capability,
+            "chosen": candidate.get("kind"),
+            "fallback": slot.get("fallback") or [],
+            "source": slot.get("source"),
+            "tenant": tenant,
+        }
+
+    if capability:
+        raise SelectionError(
+            "PORT_UNSUPPORTED_CAPABILITY",
+            f"role {role} has no enabled candidate for capability {capability!r}",
+            role=role,
+            capability=capability,
+            skipped=skipped,
+        )
+    raise SelectionError(
+        "PORT_PROVIDER_ERROR",
+        f"role {role} has no enabled candidate",
+        role=role,
+        capability=None,
+        skipped=skipped,
+    )
 
 
 def active_subscriptions(tenant: str | None = None) -> list[dict[str, Any]]:
@@ -301,6 +434,8 @@ def public_registry(tenant: str | None = None) -> dict[str, Any]:
             "base_url": slot.get("base_url"),
             "model": slot.get("model"),
             "fallback": slot.get("fallback") or [],
+            "enabled": slot.get("enabled", True),
+            "capabilities": slot.get("capabilities"),
             "credential_ref": ref,
             "hasCredential": bool(lookup_ref(ref)) if ref else False,
             "source": slot["source"],
@@ -344,8 +479,12 @@ def _emit(role: str, tenant: str | None, fmt: str) -> None:
 
 def main(argv: list[str]) -> None:
     role = "llm"
+    role_given = False
     tenant: str | None = None
     fmt = "json"
+    capability: str | None = None
+    select_mode = False
+    health_mode = False
     fragment: str | None = None
     settings_path: str | None = None
     i = 0
@@ -354,10 +493,17 @@ def main(argv: list[str]) -> None:
         nxt = argv[i + 1] if i + 1 < len(argv) else ""
         if arg == "--role":
             role = nxt
+            role_given = True
             i += 2
         elif arg == "--tenant":
             tenant = nxt or None
             i += 2
+        elif arg == "--capability":
+            capability = nxt or None
+            i += 2
+        elif arg == "--select":
+            select_mode = True
+            i += 1
         elif arg == "--format":
             fmt = nxt
             i += 2
@@ -367,6 +513,9 @@ def main(argv: list[str]) -> None:
         elif arg == "--settings":
             settings_path = nxt
             i += 2
+        elif arg == "--health":
+            health_mode = True
+            i += 1
         elif arg == "--public":
             print(json.dumps(public_registry(tenant), indent=2))
             return
@@ -374,6 +523,27 @@ def main(argv: list[str]) -> None:
             _die(f"unknown argument {arg}")
     if fragment:
         write_fragment(fragment, tenant, settings_path)
+        return
+    if health_mode:
+        try:  # noqa: PLC0415 - imported only when asked
+            from . import provider_health as health
+        except ImportError:  # run as a script, not as a package
+            import provider_health as health  # type: ignore[no-redef]
+
+        # Without an explicit --role, --health checks EVERY role: a health command
+        # that silently checks one provider is how the others stay broken.
+        results = [health.probe(role, tenant=tenant)] if role_given else health.probe_all(tenant)
+        report = health.summarize(results)
+        print(json.dumps(report, indent=2))
+        return
+    if select_mode:
+        try:
+            chosen = select(role, tenant=tenant, capability=capability)
+        except SelectionError as exc:
+            # A refusal is a value: code first, then the reason, never a traceback.
+            print(json.dumps({"ok": False, "code": exc.code, "reason": str(exc), "skipped": exc.skipped}))
+            sys.exit(2)
+        print(json.dumps({"ok": True, **chosen}, indent=2))
         return
     _emit(role, tenant, fmt)
 
