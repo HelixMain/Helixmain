@@ -50,6 +50,9 @@
         },
         "telephony": {
           "$ref": "#/$defs/slot"
+        },
+        "web": {
+          "$ref": "#/$defs/slot"
         }
       }
     },
@@ -85,6 +88,9 @@
             "$ref": "#/$defs/slot"
           },
           "telephony": {
+            "$ref": "#/$defs/slot"
+          },
+          "web": {
             "$ref": "#/$defs/slot"
           }
         }

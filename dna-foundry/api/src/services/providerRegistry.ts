@@ -22,7 +22,7 @@ const REF_RE = /^(env:[A-Z_][A-Z0-9_]*|secret:\/\/[A-Za-z0-9_./:#-]+|derived:[a-
  *  not choose. agent-os/contracts/provider-registry.md is the source. */
 export const ROLES = [
   "llm", "image", "video", "jingle", "speech_tts", "speech_stt",
-  "embeddings", "memory", "telephony",
+  "embeddings", "memory", "telephony", "web",
 ] as const;
 
 const DOC_KEYS = new Set(["schema", "tenant", "providers", "scopes", "subscriptions", "memory", "notes"]);

@@ -62,6 +62,7 @@ roles and swap any of them without touching code.
 | `embeddings` | Vectors for memory retrieval and dedup. |
 | `memory` | The memory store adapter (see the memory section). |
 | `telephony` | SIP/voice transport for calls, if the company sells phone contact. |
+| `web` | Fetching a URL the caller names (scrape/fetch); capability `web.fetch` (Card-Protocol provider-ports-0.2 amendment 1, 2026-12-14). No search ranking, no crawling beyond the requested URL. |
 
 ## One file, several runtimes: known roles versus served roles
 

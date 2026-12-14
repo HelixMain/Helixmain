@@ -232,9 +232,15 @@ class EcoSeedTests(unittest.TestCase):
         "transcription": ("speech_stt", "Deepgram Flux"),
         "embeddings": ("embeddings", "Voyage embeddings"),
         "carrier": ("telephony", "Telnyx trunk via FreeSWITCH"),
+        # Card-Protocol provider-ports-0.2 amendment 1 (d892549):
+        "scrape": ("web", "Firecrawl hosted"),
+        "vision": ("llm", "Gemini vision"),
+        "ocr": ("llm", "LlamaParse"),
+        "upscale": ("video", "Topaz upscale"),
+        "lip_sync": ("video", "HeyGen lip-sync"),
     }
     FREE_ROLES = ("llm", "image", "video", "jingle", "speech_tts",
-                  "speech_stt", "embeddings", "telephony")
+                  "speech_stt", "embeddings", "telephony", "web")
 
     def test_every_role_has_a_free_default_and_a_premium_option(self):
         doc = json.loads(ECO_SEED.read_text())
@@ -263,6 +269,36 @@ class EcoSeedTests(unittest.TestCase):
         image = self.mod.resolve_role("image", tenant="eco", aspect="avatar")
         self.assertEqual(image["model"], "Nano Banana Pro")
         self.assertIs(image["enabled"], False)
+
+    def test_amendment1_capabilities_resolve_free_with_premium_disabled(self):
+        self._install_seed()
+        web = self.mod.resolve_role("web", tenant="eco")
+        self.assertIn("web.fetch", web["capabilities"])
+        self.assertIsNone(web["credential_ref"])
+        llm = self.mod.resolve_role("llm", tenant="eco")
+        self.assertIn("model.vision", llm["capabilities"])
+        self.assertIn("model.ocr", llm["capabilities"])
+        video = self.mod.resolve_role("video", tenant="eco")
+        self.assertIn("avatar_render.upscale", video["capabilities"])
+        self.assertIn("avatar_render.lip_sync", video["capabilities"])
+        # Selection by capability lands on the free default, never premium.
+        picked = self.mod.select("web", tenant="eco", capability="web.fetch")
+        self.assertEqual(picked["model"], "Crawl4AI (local fetch)")
+        for aspect, role in (("scrape", "web"), ("vision", "llm"), ("ocr", "llm"),
+                             ("upscale", "video"), ("lip_sync", "video")):
+            premium = self.mod.resolve_role(role, tenant="eco", aspect=aspect)
+            self.assertIs(premium["enabled"], False, aspect)
+            self.assertTrue(str(premium["credential_ref"]).startswith("secret://"), aspect)
+
+    def test_web_port_accepted_unknown_role_still_refused(self):
+        self._install_seed()
+        self.assertEqual(self.mod.resolve_role("web", tenant="eco")["adapter"], "crawl4ai")
+        tenant_dir = Path(self.tmp.name) / "eco"
+        doc = json.loads(ECO_SEED.read_text())
+        doc["providers"]["wbe"] = {"adapter": "crawl4ai"}
+        (tenant_dir / "providers.json").write_text(json.dumps(doc))
+        with self.assertRaises(self.mod.RegistryError):
+            self.mod.resolve_role("web", tenant="eco")
 
     def test_seed_carries_no_literal_secret(self):
         text = ECO_SEED.read_text()

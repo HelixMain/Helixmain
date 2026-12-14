@@ -201,14 +201,21 @@ Pro Tier 1 first). The account-level Tier 1 subscription entry
 `provider-registry.defaults.json`; the Eco seed keeps `subscriptions: []`
 (Phase 1 spends nothing). Every pick swaps by editing this JSON only.
 
-Named schema gaps — capabilities in the specs with NO role in the closed
-schema list, so they cannot be seeded honestly today: web scrape/fetch
-(Firecrawl free adapter vs hosted), vision check (Qwen-VL/Gemma class),
-image/video upscale and finishing (ffmpeg chain), document OCR
-(Docling/PaddleOCR class), talking-head lip-sync (MuseTalk/EchoMimic
-class). Seeding them needs a schema role extension (Bino interface
-decision), not a seed-file invention: an unknown role is refused at load
-by design.
+Schema gaps closed by Card-Protocol provider-ports-0.2 amendment 1
+(`d892549`, 2026-12-14; consumed in OMO, Card-Protocol schema files
+untouched): the five capabilities below now seed exactly like the table
+above — free default in `providers`, disabled premium override in
+`scopes`, `secret://` refs only. OMO's closed role list (python + TS
+readers, schema) accepts the new `web` role; unknown roles are still
+refused at load.
+
+| Capability (amendment 1) | Role(s) | Free/local default | Premium option (`enabled: false`) |
+| --- | --- | --- | --- |
+| `web.fetch` (port `web`) | `web` (new) | Crawl4AI local fetch (no credential) | scope `scrape`: Firecrawl hosted (`secret://helix/providers/firecrawl`) |
+| `model.vision` (port `model`) | `llm` | free llm route declares it (local Qwen-VL/Gemma class per specs) | scope `vision`: Gemini vision (`secret://helix/providers/google-ai-pro`) |
+| `model.ocr` (port `model`) | `llm` | free llm route declares it (Docling/PaddleOCR class per specs) | scope `ocr`: LlamaParse (`secret://helix/providers/llamaparse`) |
+| `avatar_render.upscale` (port `avatar_render`) | `video` | free video route declares it (ffmpeg/Kaggle upscale chain) | scope `upscale`: Topaz (`secret://helix/providers/topaz`) |
+| `avatar_render.lip_sync` (port `avatar_render`) | `video` | free video route declares it (MuseTalk/EchoMimic batch) | scope `lip_sync`: HeyGen (`secret://helix/providers/heygen`) |
 
 ## 8. Reproduce
 

@@ -57,7 +57,7 @@ MEMORY_KEYS = {"scope", "namespace", "retention", "adapter"}
 DOC_KEYS = {"schema", "tenant", "providers", "scopes", "subscriptions", "memory", "notes"}
 ROLES = (
     "llm", "image", "video", "jingle", "speech_tts", "speech_stt",
-    "embeddings", "memory", "telephony",
+    "embeddings", "memory", "telephony", "web",
 )
 RETENTION_RE = re.compile(r"^(keep|session|ttl:[1-9][0-9]*[smhd])$")
 

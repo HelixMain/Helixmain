@@ -343,3 +343,26 @@ test("an unknown role NAME is still refused at load: typo protection survives", 
   withTenant({ schema: "helix.provider-registry/1", providers: { telephonyy: { adapter: "openai-compat" } } });
   assert.throws(() => registry.loadLayers("acme"), /unknown role/);
 });
+
+test("provider-ports-0.2 amendment 1: web port accepted, premium off, typo refused", () => {
+  withTenant({
+    schema: "helix.provider-registry/1",
+    providers: {
+      web: { adapter: "crawl4ai", model: "Crawl4AI (local fetch)", capabilities: ["web.fetch"], credential_ref: null },
+    },
+    scopes: {
+      scrape: {
+        web: { adapter: "firecrawl", model: "Firecrawl hosted", capabilities: ["web.fetch"], credential_ref: "secret://helix/providers/firecrawl", enabled: false },
+      },
+    },
+  });
+  const free = registry.resolveSlot("web", "acme");
+  assert.deepEqual(free.capabilities, ["web.fetch"]);
+  assert.equal(free.enabled, true);
+  const premium = registry.resolveSlot("web", "acme", "scrape");
+  assert.equal(premium.model, "Firecrawl hosted");
+  assert.equal(premium.enabled, false);
+  assert.equal(premium.credential_ref, "secret://helix/providers/firecrawl");
+  withTenant({ schema: "helix.provider-registry/1", providers: { wbe: { adapter: "crawl4ai" } } });
+  assert.throws(() => registry.loadLayers("acme"), /unknown role/);
+});

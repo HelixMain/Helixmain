@@ -11,7 +11,12 @@
       "fallback": [
         "deepseek-chat"
       ],
-      "credential_ref": "env:OPENROUTER_API_KEY"
+      "credential_ref": "env:OPENROUTER_API_KEY",
+      "capabilities": [
+        "llm.chat",
+        "model.vision",
+        "model.ocr"
+      ]
     },
     "image": {
       "adapter": "local-weights",
@@ -21,7 +26,11 @@
     "video": {
       "adapter": "local-weights",
       "model": "Wan 2.2",
-      "credential_ref": null
+      "credential_ref": null,
+      "capabilities": [
+        "avatar_render.upscale",
+        "avatar_render.lip_sync"
+      ]
     },
     "jingle": {
       "adapter": "local-weights",
@@ -51,6 +60,14 @@
       "model": "FreeSWITCH loopback profile",
       "capabilities": [
         "telephony.inbound"
+      ],
+      "credential_ref": null
+    },
+    "web": {
+      "adapter": "crawl4ai",
+      "model": "Crawl4AI (local fetch)",
+      "capabilities": [
+        "web.fetch"
       ],
       "credential_ref": null
     }
@@ -140,6 +157,61 @@
           "telephony.inbound",
           "telephony.outbound"
         ]
+      }
+    },
+    "scrape": {
+      "web": {
+        "adapter": "firecrawl",
+        "model": "Firecrawl hosted",
+        "capabilities": [
+          "web.fetch"
+        ],
+        "credential_ref": "secret://helix/providers/firecrawl",
+        "enabled": false
+      }
+    },
+    "vision": {
+      "llm": {
+        "adapter": "google-gemini",
+        "model": "Gemini vision",
+        "capabilities": [
+          "model.vision"
+        ],
+        "credential_ref": "secret://helix/providers/google-ai-pro",
+        "enabled": false
+      }
+    },
+    "ocr": {
+      "llm": {
+        "adapter": "llamaparse",
+        "model": "LlamaParse",
+        "capabilities": [
+          "model.ocr"
+        ],
+        "credential_ref": "secret://helix/providers/llamaparse",
+        "enabled": false
+      }
+    },
+    "upscale": {
+      "video": {
+        "adapter": "topaz",
+        "model": "Topaz upscale",
+        "capabilities": [
+          "avatar_render.upscale"
+        ],
+        "credential_ref": "secret://helix/providers/topaz",
+        "enabled": false
+      }
+    },
+    "lip_sync": {
+      "video": {
+        "adapter": "heygen",
+        "model": "HeyGen lip-sync",
+        "capabilities": [
+          "avatar_render.lip_sync"
+        ],
+        "credential_ref": "secret://helix/providers/heygen",
+        "enabled": false
       }
     }
   },
