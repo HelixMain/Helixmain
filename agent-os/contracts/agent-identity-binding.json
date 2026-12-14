@@ -1,0 +1,102 @@
+{
+  "$id": "https://helixmain.ai/contracts/agent-identity-binding.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AgentIdentityBinding",
+  "description": "ONE canonical record for the triple (sid_id, card_id, acting_hash) plus the runtime key that will act under it. The browser door (Nostr kind:0 metadata), the mesh door (Card Genesis extra fields) and the telephone door (SID/CARD registry file) all express this same fact; this is the shape they must converge on, and the signed body is what makes it the same fact rather than three lookalikes. A binding asserts: this agent key, acting under this SID, is entitled to act on this card version, at this door, until this time.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "sid_id",
+    "card_id",
+    "acting_hash",
+    "pubkey",
+    "door",
+    "issued_at",
+    "signer_pubkey",
+    "signature"
+  ],
+  "properties": {
+    "schema": {
+      "const": "helix.agent-identity-binding/1",
+      "description": "Record type and version. A reader that does not know this value must refuse the record, not guess."
+    },
+    "sid_id": {
+      "type": "string",
+      "pattern": "^sid_[a-z0-9][a-z0-9-]*$",
+      "maxLength": 96,
+      "description": "SID certificate id, verbatim, underscore form. The colon form seen in older telephony registries (sid:<slug>) is NOT valid here; see docs/agent-identity-binding.md, diff D3."
+    },
+    "card_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{2,63}$",
+      "description": "Card id (the compiler's card.id, e.g. dna_eco_voice). Not the company slug: the slug can be renamed, the card id is what hashes and memory namespaces reference."
+    },
+    "acting_hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Bare lowercase hex, no sha256: prefix. This is the ACTING hash (the 7 acting keys), not the full card hash: a bookkeeping edit must not invalidate a live binding. Same value as SessionContext.acting_hash."
+    },
+    "pubkey": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["alg", "encoding", "value"],
+      "description": "The runtime key that will act under this binding. It is what the door presents; it is NOT the key that signs this record (see signer_pubkey).",
+      "properties": {
+        "alg": {
+          "enum": ["ed25519", "secp256k1-xonly"],
+          "description": "ed25519 for the mesh and telephone doors and for OMO agents; secp256k1-xonly for a Nostr identity (browser door)."
+        },
+        "encoding": {
+          "enum": ["hex", "bech32"],
+          "description": "hex is lowercase 64-char for ed25519; bech32 is an npub1... string for a Nostr x-only key."
+        },
+        "value": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 128,
+          "description": "The key itself. A Nostr npub is passed through as written; no re-encoding, because a re-encoded key is a different string to every consumer that compares strings."
+        }
+      }
+    },
+    "door": {
+      "enum": ["browser", "mesh", "telephone"],
+      "description": "Which door this binding is for. A binding is door-scoped on purpose: a telephone registry entry must not silently authorise a browser session, even though both name the same card."
+    },
+    "issued_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the binding was signed (RFC 3339, UTC). Readers use it to order bindings and to reject a future-dated one beyond a small skew."
+    },
+    "expires_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Optional end of validity. Absent means 'valid until the card's acting_hash changes or the binding is revoked by a newer one'. Present means the reader must refuse after it, with no grace."
+    },
+    "signer_pubkey": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Ed25519 public key of the COMPANY IDENTITY KEY that produced signature (hex). This is the key a verifier pins; it is not HELIX_BUNDLE_KEY. When the card declares an agent/owner key, this must be that key, so a binding cannot be signed by an unrelated party."
+    },
+    "signature": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{128}$",
+      "description": "Ed25519 signature (128 hex) over the canonical body: this object with signature removed, keys sorted at every level, no insignificant whitespace, UTF-8. See docs/agent-identity-binding.md for the exact byte rule and the verification order."
+    },
+    "carrier": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Optional, informational: where the door publishes this record today. It lets the three doors be compared without inventing a fourth format, and it is excluded from the signed body so a carrier move does not invalidate bindings.",
+      "properties": {
+        "kind": {
+          "enum": ["nostr-kind0", "card-genesis", "registry-file"]
+        },
+        "ref": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "A location or identifier, never a secret: an npub, a genesis id, or a root-owned path."
+        }
+      }
+    }
+  }
+}

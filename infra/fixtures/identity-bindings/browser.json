@@ -1,0 +1,20 @@
+{
+  "acting_hash": "4c1f1c2a9e2a6a37a4f0c0e0e2b8f6c5d1a0b9c8d7e6f5a4b3c2d1e0f9a8b7c6",
+  "card_id": "dna_eco_voice",
+  "carrier": {
+    "kind": "nostr-kind0",
+    "ref": "kind:0 content.agent_voice_binding"
+  },
+  "door": "browser",
+  "expires_at": "2027-12-15T09:00:00Z",
+  "issued_at": "2026-12-15T09:00:00Z",
+  "pubkey": {
+    "alg": "secp256k1-xonly",
+    "encoding": "bech32",
+    "value": "npub1helixmainfixturexxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  },
+  "schema": "helix.agent-identity-binding/1",
+  "sid_id": "sid_eco-voice-reception",
+  "signature": "41c6d01155a344339480b8b940c5642139c2f5aeff85dff0c8d0c93cf38307fb51a9d1dd8ba03fbd9fedf4d1dcd4db2a61bbd10a0926676c29cab6fb6fee9b0b",
+  "signer_pubkey": "a33d3f5cefa3c3db1cdad04ad19d26780a151b85e4db7fbfca6c635a458772a7"
+}
