@@ -190,6 +190,11 @@ import { lookupScoped, mintToken, listTokens, findToken, findTokenTenant, revoke
 import { appendAudit, readAudit, noteRefusal, actorFingerprint, AuditTamperedError } from "./services/auditLog";
 import { rateLimiter, type RateDecision } from "./services/rateLimit";
 import { usageLedger, UsageLimitError } from "./services/usageLedger";
+import {
+  mintApproval, checkApproval, consumeApproval, writeReceipt, readReceipts,
+  parseApprovalValue, EconomicApprovalError,
+  type EconomicApprovalRecord, type ExpectedApproval,
+} from "./services/economicApprovals";
 import { mintCallCode, listCallCodes, revokeCallCode, validateCallCode, consumeCallCode, callCodeAttemptAllowed, CallCodeError } from "./services/callCodes";
 import { verifyJson as verifyCallJson } from "./services/session";
 import {
@@ -3028,6 +3033,92 @@ app.get("/metering/:companyId/history", { preHandler: requireAuth }, async (req,
   return reply.code(200).send({ ok: true, companyId, total: log.length, entries: log });
 });
 
+// ---------------------------------------------------------------------------
+// Economic-action approvals (MASTER §12) — services/economicApprovals.ts.
+// Granting credit, refunding credit and changing a usage limit execute ONLY
+// against a scoped, single-use approval bound to company+action+amount/
+// period+role+approver. The gate runs before any ledger write or provider
+// call; every outcome (granted or refused, by named code) is receipted.
+// ---------------------------------------------------------------------------
+
+function econActor(req: FastifyRequest): string {
+  const auth = (req as AuthCarrier).auth;
+  // The presented credential itself is fingerprinted — including the session
+  // cookie — so two distinct owner sessions of one company are distinct
+  // actors (approver vs executor), while the same session doing both is
+  // recognised as self-approval.
+  const fp = actorFingerprint(
+    (req.headers["x-owner-key"] as string | undefined) ??
+    (req.headers["x-api-key"] as string | undefined) ??
+    parseCookies(req.headers.cookie)[SESSION_COOKIE],
+  );
+  return `${auth?.level ?? "?"}:${auth?.companyId ?? "?"}:${auth?.via ?? "?"}:${auth?.tokenId ?? fp}`;
+}
+
+function econPeriod(): string {
+  return new Date().toISOString().slice(0, 7);
+}
+
+function econWriteReceipt(receipt: Parameters<typeof writeReceipt>[0]): void {
+  try {
+    writeReceipt(receipt);
+  } catch (e) {
+    console.error(`economic receipt write failed (${receipt.company_id}/${receipt.code}): ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
+/** Charge the approval for an economic door. Returns the consumed record, or null (reply already sent, refusal receipted). */
+function econGate(req: FastifyRequest, reply: FastifyReply, tenant: string, expected: ExpectedApproval): EconomicApprovalRecord | null {
+  const actor = econActor(req);
+  const presented = req.headers["x-approval-token"];
+  const base = {
+    ts: new Date().toISOString(),
+    company_id: tenant,
+    action: expected.action,
+    credits: expected.credits ?? null,
+    amount_usd: expected.amountUsdPresent ? (expected.amountUsd ?? null) : null,
+    role: expected.role ?? null,
+    period: expected.period,
+    actor,
+  };
+  const chk = checkApproval(tenant, presented, expected, actor);
+  if (!chk.ok) {
+    econWriteReceipt({
+      ...base, decision: "refused", code: chk.code,
+      approval_id: parseApprovalValue(presented)?.id ?? null, approver: null,
+    });
+    reply.code(403).send({ ok: false, error: chk.code, code: chk.code, reason: chk.reason, action: expected.action });
+    return null;
+  }
+  const consumed = consumeApproval(tenant, chk.record.id, actor);
+  if (!consumed) {
+    econWriteReceipt({
+      ...base, decision: "refused", code: "approval_replayed",
+      approval_id: chk.record.id, approver: chk.record.approver,
+    });
+    reply.code(403).send({ ok: false, error: "approval_replayed", code: "approval_replayed", reason: "approval was already consumed", action: expected.action });
+    return null;
+  }
+  return consumed;
+}
+
+function econGrantedReceipt(req: FastifyRequest, rec: EconomicApprovalRecord, expected: ExpectedApproval): void {
+  econWriteReceipt({
+    ts: new Date().toISOString(),
+    company_id: rec.tenant,
+    decision: "granted",
+    code: "approval_granted",
+    action: expected.action,
+    credits: expected.credits ?? null,
+    amount_usd: expected.amountUsdPresent ? (expected.amountUsd ?? null) : null,
+    role: expected.role ?? null,
+    period: expected.period,
+    approval_id: rec.id,
+    approver: rec.approver,
+    actor: econActor(req),
+  });
+}
+
 // POST /metering/topup/:companyId — ADMIN ONLY.
 //
 // This used to be `requireAuth`, which meant ANY company key could mint itself an
@@ -3045,8 +3136,12 @@ app.post("/metering/topup/:companyId", { preHandler: [requireAuth, requireAdmin]
   if (body.credits > 100_000)
     return reply.code(400).send({ ok: false, error: "refusing a single grant above 100000 credits" });
 
+  const expected: ExpectedApproval = { action: "credit.topup", credits: body.credits, period: econPeriod() };
+  const approval = econGate(req, reply, companyId, expected);
+  if (!approval) return;
   try {
     const entry = await topUpCredits(companyId, body.credits, `admin:${body.reason ?? "topup"}`);
+    econGrantedReceipt(req, approval, expected);
     req.log.warn({ actor: (req as AuthCarrier).auth?.companyId, companyId, credits: body.credits },
       "ADMIN grant: credits added");
     return reply.code(200).send({ ok: true, entry });
@@ -3054,6 +3149,119 @@ app.post("/metering/topup/:companyId", { preHandler: [requireAuth, requireAdmin]
     const msg = e instanceof Error ? e.message : String(e);
     return reply.code(500).send({ ok: false, error: msg });
   }
+});
+
+// POST /metering/refund/:companyId — ADMIN ONLY + approval-gated.
+// Manual reversal of one deducted usage entry. (Automatic failure-path
+// refunds inside operation handlers are compensations of charges already
+// gated/metered and are NOT approval-gated; this door is the deliberate
+// money-back act.)
+app.post("/metering/refund/:companyId", { preHandler: [requireAuth, requireAdmin] }, async (req, reply) => {
+  const { companyId } = req.params as { companyId: string };
+  const body = (req.body ?? {}) as { usageEntryId?: string };
+  if (!body.usageEntryId || typeof body.usageEntryId !== "string")
+    return reply.code(400).send({ ok: false, error: "usageEntryId required" });
+  const entry = getCreditSummary(companyId).usageLog.find((e) => e.id === body.usageEntryId);
+  if (!entry) {
+    econWriteReceipt({
+      ts: new Date().toISOString(), company_id: companyId, decision: "refused",
+      code: "refund_entry_unknown", action: "credit.refund", credits: null,
+      amount_usd: null, role: null, period: econPeriod(), approval_id: null,
+      approver: null, actor: econActor(req),
+    });
+    return reply.code(404).send({ ok: false, error: "refund_entry_unknown", code: "refund_entry_unknown" });
+  }
+  const expected: ExpectedApproval = { action: "credit.refund", credits: entry.creditsDeducted, period: econPeriod() };
+  const approval = econGate(req, reply, companyId, expected);
+  if (!approval) return;
+  await refundCredits(entry.id);
+  econGrantedReceipt(req, approval, expected);
+  return reply.code(200).send({ ok: true, usageEntryId: entry.id, credits: entry.creditsDeducted, refunded: true });
+});
+
+// PUT /usage-limits/:companyId — owner + approval-gated per-company limit override.
+// Writes companies/<slug>/usage-limit.json, which UsageLedger.resolveLimit
+// reads ahead of the static config (see services/usageLedger.ts).
+app.put("/usage-limits/:companyId", { preHandler: [requireAuth, requireOwner] }, async (req, reply) => {
+  const { companyId } = req.params as { companyId: string };
+  const auth = (req as AuthCarrier).auth;
+  if (auth?.companyId !== companyId && auth?.level !== "operator")
+    return reply.code(403).send({ ok: false, error: "key does not belong to that company", code: "tenant_mismatch" });
+  const body = (req.body ?? {}) as { role?: string; monthly_limit_usd?: unknown };
+  if (typeof body.role !== "string" || !/^[a-z0-9-]+$/.test(body.role))
+    return reply.code(400).send({ ok: false, error: "role (lowercase word) required", code: "role_invalid" });
+  if (!("monthly_limit_usd" in body))
+    return reply.code(400).send({ ok: false, error: "monthly_limit_usd is required (a number >= 0, or explicit null to remove the cap)", code: "amount_required" });
+  const amount = body.monthly_limit_usd;
+  if (!(amount === null || (typeof amount === "number" && Number.isFinite(amount) && amount >= 0)))
+    return reply.code(400).send({ ok: false, error: "monthly_limit_usd must be a number >= 0 or null", code: "amount_invalid" });
+  const expected: ExpectedApproval = {
+    action: "limit.change", amountUsdPresent: true, amountUsd: amount as number | null,
+    role: body.role, period: econPeriod(),
+  };
+  const approval = econGate(req, reply, companyId, expected);
+  if (!approval) return;
+  const file = path.join(HELIX_COMPANIES, companyId, "usage-limit.json");
+  let current: { version: 1; roles: Record<string, number | null> } = { version: 1, roles: {} };
+  try {
+    const raw = JSON.parse(await fs.readFile(file, "utf8")) as { roles?: Record<string, number | null> };
+    if (raw && typeof raw === "object") current.roles = raw.roles ?? {};
+  } catch { /* first write */ }
+  current.roles[body.role] = amount as number | null;
+  await fs.mkdir(path.join(HELIX_COMPANIES, companyId), { recursive: true });
+  await fs.writeFile(file, JSON.stringify({ version: 1, roles: current.roles, approval_id: approval.id, actor: econActor(req), updated_at: new Date().toISOString() }, null, 2));
+  econGrantedReceipt(req, approval, expected);
+  return reply.code(200).send({ ok: true, companyId, role: body.role, monthly_limit_usd: amount });
+});
+
+// POST /economic-approvals/:companyId — mint a scoped single-use approval (owner credential).
+// The VALUE is returned once. The approver is bound from the authenticated
+// credential; the executor at the door must be a different actor.
+app.post("/economic-approvals/:companyId", { preHandler: [requireAuth, requireOwner] }, async (req, reply) => {
+  const { companyId } = req.params as { companyId: string };
+  const auth = (req as AuthCarrier).auth;
+  if (auth?.companyId !== companyId && auth?.level !== "operator")
+    return reply.code(403).send({ ok: false, error: "key does not belong to that company", code: "tenant_mismatch" });
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  try {
+    const { value, record } = mintApproval(companyId, econActor(req), {
+      action: body.action,
+      credits: body.credits,
+      amountUsd: body.amount_usd,
+      hasAmountUsd: "amount_usd" in body,
+      role: body.role,
+      period: body.period,
+      ttlSeconds: body.ttl_seconds,
+    });
+    return reply.code(201).send({
+      ok: true,
+      id: record.id,
+      value,
+      action: record.action,
+      credits: record.credits,
+      amount_present: record.amountPresent,
+      amount_usd: record.amountUsd,
+      role: record.role,
+      period: record.period,
+      expires_at: record.expiresAt,
+      approver: record.approver,
+    });
+  } catch (e) {
+    if (e instanceof EconomicApprovalError)
+      return reply.code(400).send({ ok: false, error: e.message, code: e.code });
+    throw e;
+  }
+});
+
+// GET /economic-receipts/:companyId — tenant-isolated receipt read (grants + refusals).
+app.get("/economic-receipts/:companyId", { preHandler: requireAuth }, async (req, reply) => {
+  const { companyId } = req.params as { companyId: string };
+  const auth = (req as AuthCarrier).auth;
+  if (!mayActOnCompany(auth, companyId))
+    return reply.code(403).send({ ok: false, error: "key does not belong to that company", code: "tenant_mismatch" });
+  const q = req.query as { period?: string };
+  const period = q.period && /^\d{4}-\d{2}$/.test(q.period) ? q.period : undefined;
+  return { company_id: companyId, receipts: readReceipts(companyId, period) };
 });
 
 // ---------------------------------------------------------------------------

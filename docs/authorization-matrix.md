@@ -6,25 +6,29 @@ evidence because the probe actually ran against the built server: two companies
 created through `/auth/signup/*` with a virtual passkey, then company A's
 credential aimed at company B's id on every route that takes one.
 
-Router: 129 routes (source of truth: `dna-foundry/api/src/index.ts`).
+Router: 142 routes (source of truth: `dna-foundry/api/src/index.ts`).
 
 | Gate | Routes | Who satisfies it |
 | --- | --- | --- |
-| `requireAuth` | 102 | a company API key, an owner passkey session, or an operator key |
-| `requireAuth` + `requireOwner` | 5 | the above plus owner level (owner key or owner session) |
-| `requireAuth` + `requireAdmin` | 3 | an owner PASSKEY session on an allowlisted admin account |
+| `requireAuth` | 112 | a company API key, an owner passkey session, or an operator key |
+| `requireAuth` + `requireOwner` | 7 | the above plus owner level (owner key or owner session) |
+| `requireAuth` + `requireAdmin` | 4 | an owner PASSKEY session on an allowlisted admin account |
 | none (public, by design) | 19 | anyone; each one is listed with its reason below |
 
 ## Company-scoped routes (the cross-tenant surface)
 
-48 routes name a company in the path. Each was probed with company A's
+56 routes name a company in the path. Each was probed with company A's
 company key against company B's id. The expected status is **403** (refused before the
 handler runs); a public row is one where the route is deliberately open and the probe
 only requires that it does not error.
 
 | Route | Gate | Cross-tenant probe (A's key -> B's id) | Test |
 | --- | --- | --- | --- |
+| `POST /call-codes/:companyId` | auth | 403 | `tenantIsolation.test.mjs` — "every company-named route refuses a foreign company from a company key" |
+| `GET /call-codes/:companyId` | auth | 403 | `tenantIsolation.test.mjs` — "every company-named route refuses a foreign company from a company key" |
+| `POST /call-codes/:companyId/:id/revoke` | auth | 403 | `tenantIsolation.test.mjs` — "every company-named route refuses a foreign company from a company key" |
 | `GET /settings/:orgId` | auth | 403 | `tenantIsolation.test.mjs` — "every company-named route refuses a foreign company from a company key" |
+| `GET /usage/:companyId` | auth | 403 | `tenantIsolation.test.mjs` — "every company-named route refuses a foreign company from a company key" |
 | `PUT /settings/:orgId` | auth | 403 | `tenantIsolation.test.mjs` — "every company-named route refuses a foreign company from a company key" |
 | `GET /voice/jingle/:companyId` | auth | 403 | `tenantIsolation.test.mjs` — "every company-named route refuses a foreign company from a company key" |
 | `GET /agent/config/:companyId` | auth | 403 | `tenantIsolation.test.mjs` — "every company-named route refuses a foreign company from a company key" |
@@ -50,6 +54,10 @@ only requires that it does not error.
 | `POST /metering/init/:companyId` | auth | 403 | `tenantIsolation.test.mjs` — "every company-named route refuses a foreign company from a company key" |
 | `GET /metering/:companyId/history` | auth | 403 | `tenantIsolation.test.mjs` — "every company-named route refuses a foreign company from a company key" |
 | `POST /metering/topup/:companyId` | admin | 403 | `tenantIsolation.test.mjs` — "every company-named route refuses a foreign company from a company key" |
+| `POST /metering/refund/:companyId` | admin | 403 | `tenantIsolation.test.mjs` — "every company-named route refuses a foreign company from a company key" |
+| `PUT /usage-limits/:companyId` | auth+owner | 403 | `tenantIsolation.test.mjs` — "every company-named route refuses a foreign company from a company key" |
+| `POST /economic-approvals/:companyId` | auth+owner | 403 | `tenantIsolation.test.mjs` — "every company-named route refuses a foreign company from a company key" |
+| `GET /economic-receipts/:companyId` | auth | 403 | `tenantIsolation.test.mjs` — "every company-named route refuses a foreign company from a company key" |
 | `GET /playground/sessions/:companyId` | auth | 403 | `tenantIsolation.test.mjs` — "every company-named route refuses a foreign company from a company key" |
 | `GET /plan/:companyId` | auth | 403 | `tenantIsolation.test.mjs` — "every company-named route refuses a foreign company from a company key" |
 | `GET /plan/:companyId/export` | auth | 403 | `tenantIsolation.test.mjs` — "every company-named route refuses a foreign company from a company key" |
@@ -124,7 +132,7 @@ this list, so the allowlist has to be a deliberate edit rather than drift.
 
 ## Remaining routes (no company in the request)
 
-73 authenticated routes take no company identifier: the tenant is the
+78 authenticated routes take no company identifier: the tenant is the
 presented credential itself, so there is nothing for a caller to point at another
 tenant. They are listed for completeness, grouped by family:
 
@@ -134,6 +142,7 @@ tenant. They are listed for completeness, grouped by family:
 | `/sales` | 9 |
 | `/companies` | 8 |
 | `/cards` | 6 |
+| `/security` | 5 |
 | `/voices` | 5 |
 | `/playground` | 4 |
 | `/intel` | 3 |

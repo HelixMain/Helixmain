@@ -47,7 +47,7 @@ import * as path from "path";
 
 export interface RoleLimitResolution {
   limit_usd: number | null;
-  source: "company" | "role" | "default" | "default_none_undecided";
+  source: "company_file" | "company" | "role" | "default" | "default_none_undecided";
 }
 
 export interface UsageConfig {
@@ -298,7 +298,39 @@ export class UsageLedger {
     this.nowFn = nowFn;
   }
 
+  private limitFileCache = new Map<string, { mtimeMs: number; roles: Record<string, number | null> }>();
+
+  /**
+   * Approval-gated runtime override written by PUT /usage-limits/:companyId
+   * (services/economicApprovals.ts). Wins over the static config when the
+   * role is present in the file (value may be explicit null = cap removed
+   * by an approved act). Cached by mtime; a malformed file overrides
+   * nothing and resolution falls through to config.
+   */
+  private fileOverride(companyId: string, role: string): RoleLimitResolution | null {
+    const file = path.join(this.companiesRoot, companyId, "usage-limit.json");
+    try {
+      const st = fs.statSync(file);
+      const cached = this.limitFileCache.get(file);
+      if (!cached || cached.mtimeMs !== st.mtimeMs) {
+        const raw = JSON.parse(fs.readFileSync(file, "utf8")) as { roles?: Record<string, unknown> };
+        const roles: Record<string, number | null> = {};
+        for (const [k, v] of Object.entries(raw.roles ?? {})) {
+          if (v === null || (typeof v === "number" && Number.isFinite(v) && v >= 0)) roles[k] = v as number | null;
+        }
+        this.limitFileCache.set(file, { mtimeMs: st.mtimeMs, roles });
+      }
+      const roles = this.limitFileCache.get(file)!.roles;
+      if (role in roles) return { limit_usd: roles[role], source: "company_file" };
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
   resolveLimit(companyId: string, role: string): RoleLimitResolution {
+    const fromFile = this.fileOverride(companyId, role);
+    if (fromFile) return fromFile;
     const perCompany = this.config.limits.companies[companyId]?.[role];
     if (perCompany !== undefined) return { limit_usd: perCompany, source: "company" };
     const perRole = this.config.limits.roles[role];
