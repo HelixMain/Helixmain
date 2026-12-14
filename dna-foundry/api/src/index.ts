@@ -3058,15 +3058,20 @@ app.get("/analytics/:companyId", { preHandler: requireAuth }, async (req, reply)
 // Metering routes
 // ---------------------------------------------------------------------------
 
-// GET /metering/:companyId — credit account summary
+// GET /metering/:companyId — credit account summary (tenant-isolated,
+// same refusal shape as /usage: foreign owner 403 tenant_mismatch).
 app.get("/metering/:companyId", { preHandler: requireAuth }, async (req, reply) => {
   const { companyId } = req.params as { companyId: string };
+  if (!mayActOnCompany((req as AuthCarrier).auth, companyId))
+    return reply.code(403).send({ ok: false, error: "key does not belong to that company", code: "tenant_mismatch" });
   return reply.code(200).send(getCreditSummary(companyId));
 });
 
 // POST /metering/init/:companyId — initialize a free-tier account
 app.post("/metering/init/:companyId", { preHandler: requireAuth }, async (req, reply) => {
   const { companyId } = req.params as { companyId: string };
+  if (!mayActOnCompany((req as AuthCarrier).auth, companyId))
+    return reply.code(403).send({ ok: false, error: "key does not belong to that company", code: "tenant_mismatch" });
   // initAccount now refuses unknown companies (it used to mint 100 free credits
   // for any id). Surface that as a 404, not a 500.
   try {
@@ -3079,6 +3084,8 @@ app.post("/metering/init/:companyId", { preHandler: requireAuth }, async (req, r
 // GET /metering/:companyId/history — usage log with optional from/to filters
 app.get("/metering/:companyId/history", { preHandler: requireAuth }, async (req, reply) => {
   const { companyId } = req.params as { companyId: string };
+  if (!mayActOnCompany((req as AuthCarrier).auth, companyId))
+    return reply.code(403).send({ ok: false, error: "key does not belong to that company", code: "tenant_mismatch" });
   const { from, to } = req.query as { from?: string; to?: string };
 
   const account = getCreditSummary(companyId);
@@ -4129,6 +4136,10 @@ app.post("/billing/checkout", { preHandler: requireAuth }, async (req, reply) =>
   const body = (req.body ?? {}) as { companyId?: string; priceId?: string };
   if (!body.companyId) return reply.code(400).send({ ok: false, error: "companyId required" });
   if (!body.priceId)   return reply.code(400).send({ ok: false, error: "priceId required" });
+  // Tenant binding: checkout metadata[companyId] is what the webhook
+  // credits, so a caller may only start checkout for its own company.
+  if (!mayActOnCompany((req as AuthCarrier).auth, body.companyId))
+    return reply.code(403).send({ ok: false, error: "key does not belong to that company", code: "tenant_mismatch" });
 
   const STRIPE_KEY = process.env.STRIPE_SECRET_KEY;
   if (!STRIPE_KEY) {
