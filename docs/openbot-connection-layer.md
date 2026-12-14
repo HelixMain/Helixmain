@@ -173,23 +173,80 @@ Bino's earlier "settings only, no ACP found" note is corrected: the fork
 at `865fa236` ships a complete ACP client path, and `provider = acp` is a
 first-class provider, not a setting toggle.
 
+Search evidence (read-only study of `/opt/helixmain/repos/openbot` at
+`865fa236`): `grep -ril "acp"` over `*.md/*.ts/*.json/*.rs/*.py` minus
+`node_modules` returns 40+ files, including `src/backend/acp-client.ts`
+(5.6k lines), `custom-acp-agents-client.ts`, `acp-agent-check.ts`,
+`acp-agent-command.ts`, `acp-agent-scan.ts`, `acp-registry-install.ts`,
+`acp-connection.ts`, and the contract `packages/contracts/src/ipc-custom-agents.ts`.
+Docs: `docs/architecture/providers.md:1663` ("### Custom agents"),
+`:2014`, `:2117`; `docs/architecture/agents.md:1147`. This is a shipped
+client, not a stub.
+
 How an ACP v1 stdio agent is registered and spawned:
 
-| Piece | Where | Meaning |
+| Piece | Where (line refs) | Meaning |
 | --- | --- | --- |
-| Provider id | `acp` | Model id names the agent: `<agentId>/<model>`, or `<agentId>/default` when the agent lists no models. No `_` in the agent id |
-| Saved agent record | `src/main/custom-agent-store.ts` → `custom-agents.json` | Fields `id`, `name`, `command`, `args`, `envNames`, usage prompt. Env **names** are plain text; env **values** are one `safeStorage` ciphertext |
-| Command validation | `src/backend/acp-agent-command.ts` | Accepted forms: absolute path, `~/…` home path, or a bare name looked up on the login-shell `PATH`. Newlines refused, args length-checked |
-| Spawn / sessions | `src/backend/custom-acp-agents-client.ts` | One `AcpAgentClient` per agent **and** working folder, started on the thread's first need; session id prefix `<agentId>:<folderTag>:` (12 hex of the folder SHA-256) |
-| Add / check | `src/backend/acp-agent-check.ts`, `src/backend/acp-agent-scan.ts` | Check starts the program in a temp folder, sends `initialize`, then one `session/new` with no MCP servers to read model names. Scan only looks names up on `PATH` and never starts a file |
-| Registry | `src/backend/acp-registry-install.ts` | Preset registry install sends `initialize` only; records are separate from saved custom agents |
-| IPC / protocol surface | `customAgents` group (`list`/`add`/`replace`/`remove`/`check`/`usage`), `custom-agents-v1`, `acp-registry-v1` | Local only: the host hides `acp` agents, models, status and sign-in state from peers before protocol 5 |
+| Provider id | `docs/architecture/providers.md:1665-1668` | `acp` is a provider. Model id names the agent: `<agentId>/<model>`, or `<agentId>/default` when it lists no models; agent id pattern has no `_` |
+| Saved agent record | `src/main/custom-agent-store.ts:19-33` (schema), `:118-121`, `:148`, `:205` | `custom-agents.json`: `id`, `name`, `command`, `args`, `envNames`, `usagePrompt`, `secret`. Env **names** plain, env **values** sealed once with `safeStorage` (`:148`, read back `:205`) |
+| Field limits / env-name rule | `packages/contracts/src/ipc-custom-agents.ts:7-20`, `:20` | 16 agents, command ≤1024, ≤32 args, ≤16 env entries, env value ≤4096. Env names must match `/^[A-Za-z_][A-Za-z0-9_]*$/` |
+| Command validation | `src/backend/acp-agent-command.ts:16` (form), `:36-44` (`assertAgentArgs`), `:52-93` (`resolveAgentCommand`) | Accepted forms: absolute path, `~/…` home path, or bare name resolved on the login-shell `PATH` (`loginSearchPath`); NUL/newline and untrimmed values refused; Windows `.cmd/.bat` args restricted |
+| Spawn | `src/backend/custom-acp-agents-client.ts:563-607`, `:632-645` | `#startChild` resolves command, builds `AgentClient`, `start()`, then `initialize {}` with `ACP_SESSION_PROCESS_START_TIMEOUT_MS`; a failed initialize stops the process group |
+| Sessions | `src/backend/custom-acp-agents-client.ts:127`, `:597` | One `AcpAgentClient` per agent **and** working folder; session id prefix `<agentId>:<folderTag>:` (12 hex of folder SHA-256) |
+| Add / check | `src/backend/acp-agent-check.ts:86`, `:109`; `src/backend/acp-agent-scan.ts` | Check starts the program in a temp folder, `initialize`, then one `session/new` with `mcpServers: []` to read model names; scan only looks names up on `PATH` and never starts a file |
+| Registry | `src/backend/acp-registry-install.ts` (via `docs/architecture/providers.md:1686`, `:1706`) | Preset registry install sends `initialize` only; records are separate from saved custom agents |
+| Wire transport | `src/backend/acp-connection.ts:5`, `:34-46` | `@agentclientprotocol/sdk` `ClientSideConnection` over `ndJsonStream`; child spawned by `spawn`/`execFile`, env passed in `AcpConnectionOptions` |
+| IPC / protocol surface | `packages/contracts/src/ipc-custom-agents.ts`; `docs/architecture/providers.md:2117` | `customAgents` group (`list`/`add`/`replace`/`remove`/`check`/`usage`), `custom-agents-v1`, `acp-registry-v1`. Local only: hidden from peers before protocol 5 |
 
 So the exact registration route for a HelixMain agent is: Settings → Agents
 → add a custom agent (or the `customAgents.add` IPC) with the interpreter as
 `command`, the adapter path as `args`, and the identity env **names** only;
 the values are sealed on the host. Nothing in the fork's ACP path needs a
 code change to accept `helix-agent`.
+
+### Auth handling for an agent that advertises `authMethods: []`
+
+Two different paths, and this matters for helix-agent:
+
+- **Built-in ACP providers** (Gemini, Mistral, OpenCode…) go through
+  `src/backend/acp-sign-in.ts`, which reads `result.authMethods` at
+  `initialize` (`:216`) and refuses a method the agent did not list
+  (`error.provider.acpSignInMethodMissing`), checking
+  `agentCapabilities.auth.logout` for sign-out (`:222-228`).
+- **Custom/user-added agents** never call `authenticate`. The start path is
+  `initialize {}` then straight to `session/new`
+  (`custom-acp-agents-client.ts:638`, `acp-agent-check.ts:86,109`). An empty
+  or missing `authMethods` is therefore fine: there is no sign-in step to
+  satisfy, and no `auth/*` request is sent. `acp-agent-check.ts` is also
+  tolerant of a `session/new` that fails because the agent wants a sign-in
+  first: it reports no models instead of failing the check
+  (`docs/architecture/providers.md:1686`).
+- Consequence for `helix-agent` (`ba9f7d0`): it advertises
+  `authMethods: []` and fail-closed identity from env, so the identity env
+  must be present at spawn. Nothing else is needed; there is no interactive
+  auth exchange to implement.
+
+### `session/prompt` and streaming
+
+- Prompt is sent as `session/prompt` through the SDK connection:
+  `acp-client.ts:3238` (`#trackedPrompt` → `connection.prompt({ sessionId, prompt })`),
+  `:3252` (`#sendPrompt`). A prompt that produces no update within
+  `ACP_FIRST_UPDATE_MS` is cancelled, resumed once, and then failed as a
+  stalled turn (`:3261-3300`).
+- Streaming is real, not faked: the update kinds that count as prompt
+  activity are listed at `acp-client.ts:193-199`, and `session/update`
+  notifications become incremental assistant text at `:2416-2419`,
+  `:2434-2454`, `:2471`, `:2486`, with the same handling on the later paths
+  at `:3547`, `:3649`, `:3771`, `:3900` (`agent_message_chunk`,
+  `agent_thought_chunk`, `tool_call`, `tool_call_update`).
+- What this means for `helix-agent`: the fork can consume chunks, but the
+  adapter sends the whole reply as one `agent_message_chunk` before the
+  `session/prompt` response, because its model call is non-streaming. So the
+  UI shows the answer arrive whole, not word by word, and that is an agent
+  behaviour, not an OpenBot limitation.
+- Cancellation maps to ACP cancel (`acp-client.ts:3271`), and a stop returns
+  `stopReason: "cancelled"` (`:3281`), which the adapter's
+  `session/cancel` handling already answers.
 
 Helix-agent side, read from its own checkout on the host (`ba9f7d0`, the
 commit the blueprint names):
