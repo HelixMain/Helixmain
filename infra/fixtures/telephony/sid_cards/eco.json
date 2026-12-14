@@ -1,0 +1,7 @@
+[
+  {
+    "agent_pubkey_hex": "aabfe5b8b1b76d1794e4865fea755f652cdbe10b412df6d86a2f12002c432589",
+    "sid": "sid:eco-voice-reception",
+    "card_md": "# Eco Voice Reception\n\nRole: inbound reception agent (fictional, test fixture).\nFictional DID only. No credentials, no carrier account, no real number.\n"
+  }
+]
