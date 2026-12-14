@@ -54,7 +54,12 @@ ALLOW_PATHS = {
     ".git/",
     "node_modules/",
     "infra/fixtures/",
+    # Test files hold fake credentials by construction. The placeholder rule still
+    # applies inside them, so a REAL-looking key in a test is still blocking: this
+    # path only decides whether a placeholder-shaped value is reported as a finding.
+    "infra/test_",
     "dna-foundry/api/test/",
+    "dashboard/test/",
 }
 
 # A value full of regex metacharacters is a pattern (a scanner, a matcher, a

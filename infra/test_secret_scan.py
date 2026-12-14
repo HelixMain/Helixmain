@@ -73,6 +73,23 @@ class SecretScanTests(unittest.TestCase):
         self.assertIn("github_token", kinds)
         self.assertIn("private_key_block", kinds)
 
+    def test_a_live_looking_key_inside_a_test_path_is_still_blocking(self):
+        """Widening the allow-list must not open a hole.
+
+        The test-path entries exist so a FAKE value is not a finding; they must not
+        let a real-looking one through, or "it is only a test file" becomes the
+        easiest way to commit a key.
+        """
+        fake = "-".join(["sk", "proj", "AbCdEf0123456789AbCdEf0123"])
+        for i, path in enumerate(("dna-foundry/api/test/x.test.mjs", "infra/test_something.py", "dashboard/test/x.test.mjs")):
+            with self.subTest(path=path):
+                # One file per case: the temp repo accumulates, so an exact count of 1
+                # would pass for the wrong reason on the second and third.
+                self.write(path, f'const key = "{fake}"; // case {i}\n')
+                res = self.scan()
+                blocking_paths = {f["path"] for f in res["findings"] if f["blocking"]}
+                self.assertIn(path, blocking_paths, f"{path} let a live-looking key through")
+
     def test_placeholder_in_a_test_file_is_not_blocking(self):
         self.write("dna-foundry/api/test/x.test.mjs", 'const key = "test-key-placeholder-123";\n')
         res = self.scan()
