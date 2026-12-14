@@ -3,6 +3,8 @@ import { api } from '../api'
 import { Icon } from '../components/Icon'
 import type { SettingsResponse } from '../api'
 
+import { isCredentialRef, REF_HELP } from '../lib/credentials'
+
 const PROVIDER_LABEL: Record<string, string> = {
   deepseek: 'DeepSeek', openai: 'OpenAI', anthropic: 'Anthropic', gemini: 'Google Gemini',
   groq: 'Groq', openrouter: 'OpenRouter', mistral: 'Mistral',
@@ -40,6 +42,12 @@ export function SettingsPage() {
   async function saveKey(p: string) {
     const v = (drafts[p] ?? '').trim()
     if (!v) return
+    // Refuse a literal in the browser too, with the same words the server uses. Not a
+    // security boundary (the server refuses as well), just a faster, plainer answer.
+    if (!isCredentialRef(v)) {
+      setMsg({ kind: 'bad', text: `That looks like a key, not a reference. Allowed forms: ${data?.refHelp ?? REF_HELP}` })
+      return
+    }
     setBusy(true); setMsg(null)
     try {
       // Also switch the active provider to this one so the key takes effect immediately
@@ -117,11 +125,23 @@ export function SettingsPage() {
 
       {/* API keys */}
       <section className="glass reveal reveal-2" style={{ padding: 'var(--pad)' }}>
-        <div className="h2" style={{ marginBottom: 4 }}>Provider API keys</div>
+        <div className="h2" style={{ marginBottom: 4 }}>Provider credentials</div>
         <div className="sub" style={{ marginBottom: 14 }}>
-          Stored server-side at /etc/helix/settings.json (0600). Keys are never sent back to the browser —
-          only whether one is set. Env vars still work as a fallback.
+          This page stores a <b>reference</b>, never the key itself. The value is resolved server-side at
+          call time, so <span className="mono">settings.json</span> (0600) can be copied and diffed without
+          leaking anything. Allowed forms: <span className="mono">{data.refHelp ?? REF_HELP}</span>.
+          Env vars still work as a fallback.
         </div>
+
+        {data.legacy?.count > 0 && (
+          <div style={{ background: 'rgba(248,113,113,.10)', border: '1px solid rgba(248,113,113,.35)',
+            borderRadius: 11, padding: '.7rem .9rem', fontSize: '.8rem', color: 'var(--fg-2)', marginBottom: 12 }}>
+            <b>Literal keys found in the settings file</b> for{' '}
+            {data.legacy.providers.join(', ')}. They are <b>not being used</b>. Run{' '}
+            <span className="mono">python3 infra/migrate-settings-keys.py --apply</span> to move them behind a
+            reference, then reload this page.
+          </div>
+        )}
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           {providerNames.map((p) => {
@@ -144,13 +164,14 @@ export function SettingsPage() {
                     {info.hasKey ? `set · ${info.source}` : 'not set'}
                   </span>
                 </div>
-                <div className="sub mono" style={{ minWidth: 70, fontSize: '.72rem' }}>
-                  {info.hasKey ? info.hint : '—'}
+                <div className="sub mono" style={{ minWidth: 70, fontSize: '.72rem', wordBreak: 'break-all' }}>
+                  {info.legacy ? 'legacy literal' : info.ref ?? (info.hasKey ? 'env fallback' : '—')}
                 </div>
                 <input
                   style={{ ...inputStyle, flex: 1, minWidth: 180 }}
-                  type="password"
-                  placeholder={info.hasKey ? 'replace key…' : 'paste key…'}
+                  type="text"
+                  spellCheck={false}
+                  placeholder={info.ref ? 'replace reference…' : 'env:OPENAI_API_KEY'}
                   value={drafts[p] ?? ''}
                   onChange={(e) => setDrafts((d) => ({ ...d, [p]: e.target.value }))}
                 />

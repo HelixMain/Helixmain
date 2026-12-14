@@ -13,11 +13,12 @@ import path from "path";
 import Fastify from "fastify";
 import { extractor } from "./services/extractor";
 import {
-  loadSettings, saveSettings, getSettings, publicSettings, PROVIDERS,
+  loadSettings, saveSettings, getSettings, publicSettings, PROVIDERS, collectKeyRefs,
   loadAllCompanyAi, saveCompanyAi, publicCompanyAi, getCompanyAi,
   ASPECTS,
   type CompanyAiSettings,
 } from "./services/settings";
+import { REF_HELP } from "./services/credentials";
 import { agentCompiler, AgentRole } from "./services/agentCompiler";
 import { compileGreeting } from "./services/greetingCompiler";
 import {
@@ -700,7 +701,7 @@ app.get("/settings", { preHandler: requireAuth }, async () => publicSettings());
 
 app.put("/settings", { preHandler: requireAuth }, async (req, reply) => {
   const body = (req.body ?? {}) as {
-    provider?: string; model?: string; keys?: Record<string, string>;
+    provider?: string; model?: string; keys?: Record<string, string>; key_refs?: Record<string, string>;
   };
   const cur = getSettings();
   const next = { ...cur } as typeof cur;
@@ -713,14 +714,22 @@ app.put("/settings", { preHandler: requireAuth }, async (req, reply) => {
   }
   if (typeof body.model === "string") next.model = body.model || undefined;
 
-  if (body.keys && typeof body.keys === "object") {
-    const keys: Record<string, string> = { ...(cur.keys ?? {}) };
-    for (const [p, v] of Object.entries(body.keys)) {
-      if (!PROVIDERS.includes(p as (typeof PROVIDERS)[number])) continue;
-      if (!v) delete keys[p];        // empty string clears the key
-      else keys[p] = v;
+  // Credentials arrive as REFERENCES and are stored as references. A literal is
+  // refused before anything is written, with the field named and the value absent
+  // from the response: an error that quotes the key has just logged the key.
+  const incoming = body.key_refs ?? body.keys;
+  if (incoming && typeof incoming === "object") {
+    const current = { ...(cur.key_refs ?? {}) } as Record<string, string>;
+    const { refs, error } = collectKeyRefs(incoming, "keys");
+    if (error) {
+      return reply.code(400).send({ ok: false, error: error.message, field: error.field, refHelp: REF_HELP });
     }
-    next.keys = keys as typeof cur.keys;
+    for (const p of PROVIDERS) {
+      if (incoming[p] === "" || incoming[p] === null) delete current[p];
+    }
+    Object.assign(current, refs);
+    next.key_refs = current as typeof cur.key_refs;
+    delete (next as { keys?: unknown }).keys;
   }
 
   await saveSettings(next);
@@ -750,11 +759,12 @@ app.put("/settings/:orgId", { preHandler: requireAuth }, async (req, reply) => {
     model?: string | null;
     scopes?: Record<string, { provider?: string | null; model?: string | null }>;
     keys?: Record<string, string>;
+    key_refs?: Record<string, string>;
     budgetCredits?: number | null;
   };
 
   const cur = getCompanyAi(orgId);
-  const next: CompanyAiSettings = { ...cur, scopes: { ...(cur.scopes ?? {}) }, keys: { ...(cur.keys ?? {}) } };
+  const next: CompanyAiSettings = { ...cur, scopes: { ...(cur.scopes ?? {}) }, key_refs: { ...(cur.key_refs ?? {}) } };
 
   if (body.provider !== undefined) {
     if (body.provider === null || body.provider === "") delete next.provider;
@@ -787,14 +797,22 @@ app.put("/settings/:orgId", { preHandler: requireAuth }, async (req, reply) => {
     }
   }
 
-  if (body.keys && typeof body.keys === "object") {
-    const keys: Record<string, string> = { ...(next.keys ?? {}) };
-    for (const [p, v] of Object.entries(body.keys)) {
-      if (!PROVIDERS.includes(p as (typeof PROVIDERS)[number])) continue;
-      if (!v) delete keys[p];                       // empty clears
-      else keys[p] = v;
+  // Same rule as the account route: references in, references stored, literals
+  // refused with the field named and the value never echoed. A business key is the
+  // worst place for a literal, because it is copied with the tenant on export.
+  const incoming = body.key_refs ?? body.keys;
+  if (incoming && typeof incoming === "object") {
+    const refs = { ...(next.key_refs ?? {}) } as Record<string, string>;
+    const { refs: accepted, error } = collectKeyRefs(incoming, "keys");
+    if (error) {
+      return reply.code(400).send({ ok: false, error: error.message, field: error.field, refHelp: REF_HELP });
     }
-    next.keys = keys as CompanyAiSettings["keys"];
+    for (const p of PROVIDERS) {
+      if (incoming[p] === "" || incoming[p] === null) delete refs[p];
+    }
+    Object.assign(refs, accepted);
+    next.key_refs = refs as CompanyAiSettings["key_refs"];
+    delete (next as { keys?: unknown }).keys;
   }
 
   if (body.budgetCredits !== undefined) {

@@ -1,13 +1,29 @@
 /**
- * Runtime settings — lets the operator set provider API keys and the default
- * provider/model from the dashboard, instead of only via env.
+ * Runtime settings — the default provider/model, plus a credential REFERENCE per
+ * provider. Never a credential value: this file is backed up, copied between hosts
+ * and read by a dashboard, so a literal key here is a key in every one of those
+ * places forever.
  *
- * Stored 0600 at /etc/helix/settings.json. Environment variables always act as
- * the fallback, so existing deployments keep working untouched.
+ * A reference is `env:NAME`, `file:/abs/path[#dotted.path]`, `vault:item#field` or
+ * `kms:key-id` (see services/credentials.ts). Resolution happens at call time.
+ *
+ * Stored 0600 at /etc/helix/settings.json. Environment variables remain the fallback,
+ * so existing deployments keep working. A legacy file that still holds literal keys
+ * is NOT used: those providers are reported as `legacy` in the public view and the
+ * operator runs infra/migrate-settings-keys.py to move the values behind a reference.
+ * Refusing is the point — a value we silently read is a value that stays in the file.
  */
 import * as fs from "fs/promises";
 import * as path from "path";
 import { publicRegistry, resolveSlot } from "./providerRegistry";
+import {
+  CredentialRefError,
+  CredentialUnresolvedError,
+  describeRef,
+  parseRef,
+  resolveRef,
+  type CredentialRef,
+} from "./credentials";
 
 export const PROVIDERS = [
   "deepseek", "openai", "anthropic", "gemini", "groq", "openrouter", "mistral",
@@ -38,6 +54,13 @@ export const PROVIDER_MODELS: Record<Provider, string[]> = {
 export interface Settings {
   provider?: Provider;
   model?: string;
+  /** provider → credential reference. The file contains no secret. */
+  key_refs?: Partial<Record<Provider, string>>;
+  /**
+   * @deprecated the pre-reference shape. Read only to REPORT it (so the operator is
+   * told to migrate) and never used to authenticate. Kept in the type so a legacy
+   * file is a named, visible state rather than a silently ignored field.
+   */
   keys?: Partial<Record<Provider, string>>;
 }
 
@@ -46,13 +69,41 @@ const SETTINGS_FILE = process.env.HELIX_SETTINGS_FILE ?? "/etc/helix/settings.js
 /** In-process copy so key lookups on the hot path stay synchronous. */
 let current: Settings = {};
 
+/** Providers whose literal key was found in the file and is therefore NOT in use. */
+let legacyProviders: Provider[] = [];
+
 export async function loadSettings(): Promise<Settings> {
+  let raw: Settings = {};
   try {
-    current = JSON.parse(await fs.readFile(SETTINGS_FILE, "utf8"));
+    raw = JSON.parse(await fs.readFile(SETTINGS_FILE, "utf8")) as Settings;
   } catch {
-    current = {};
+    raw = {};
   }
+  // Split the file into what we may use (references) and what we must not (literals).
+  const refs: Partial<Record<Provider, string>> = {};
+  const legacy: Provider[] = [];
+  for (const [p, v] of Object.entries(raw.key_refs ?? {})) {
+    if (!PROVIDERS.includes(p as Provider)) continue;
+    try {
+      parseRef(v, `key_refs.${p}`);
+      refs[p as Provider] = String(v).trim();
+    } catch {
+      // A malformed reference is not a credential either. Report, never use.
+      legacy.push(p as Provider);
+    }
+  }
+  for (const [p, v] of Object.entries(raw.keys ?? {})) {
+    if (!PROVIDERS.includes(p as Provider)) continue;
+    if (typeof v === "string" && v.trim()) legacy.push(p as Provider);
+  }
+  legacyProviders = [...new Set(legacy)];
+  current = { provider: raw.provider, model: raw.model, key_refs: refs };
   return current;
+}
+
+/** Providers whose literal key was found on disk and is not being used. */
+export function legacyKeyProviders(): Provider[] {
+  return [...legacyProviders];
 }
 
 export function getSettings(): Settings {
@@ -67,9 +118,37 @@ export async function saveSettings(next: Settings): Promise<Settings> {
   return current;
 }
 
-/** Resolved key: runtime settings first, env fallback. */
+/** The reference configured for a provider, if any. Never resolves it. */
+export function keyRefFor(provider: Provider): string | undefined {
+  return current.key_refs?.[provider];
+}
+
+/** Resolve one provider's credential at call time: reference first, env fallback.
+ *
+ * Returns undefined when nothing usable is configured, and records why in
+ * `lastKeyProblem` so a route can explain the refusal without inventing one.
+ */
 export function keyFor(provider: Provider): string | undefined {
-  return current.keys?.[provider] || process.env[PROVIDER_ENV[provider]] || undefined;
+  const ref = keyRefFor(provider);
+  if (ref) {
+    try {
+      return resolveRef(parseRef(ref, `key_refs.${provider}`), { field: `key_refs.${provider}` });
+    } catch (e) {
+      lastKeyProblem = e instanceof CredentialRefError || e instanceof CredentialUnresolvedError
+        ? (e as Error).message
+        : `key_refs.${provider} could not be resolved`;
+      return undefined;
+    }
+  }
+  const envValue = process.env[PROVIDER_ENV[provider]];
+  return envValue || undefined;
+}
+
+/** Last refusal reason from keyFor, for a route or a health check to report. */
+let lastKeyProblem: string | null = null;
+
+export function lastKeyProblemFor(): string | null {
+  return lastKeyProblem;
 }
 
 const ENV_TO_PROVIDER: Record<string, Provider> = Object.fromEntries(
@@ -80,16 +159,26 @@ export function providerForEnv(envName: string): Provider | undefined {
   return ENV_TO_PROVIDER[envName];
 }
 
-/** Never return raw secrets — only whether one is present and a short hint. */
+/**
+ * The public view. Nothing here is a secret, and nothing here is derived FROM one:
+ * the old `hint` was the first four and last three characters of the key, which is
+ * seven characters of a credential in a JSON response. The reference is shown
+ * instead, because the reference is what an operator needs to see.
+ */
 export function publicSettings() {
   const s = getSettings();
+  const legacy = legacyKeyProviders();
   const providers = Object.fromEntries(
     PROVIDERS.map((p) => {
-      const k = keyFor(p);
+      const ref = keyRefFor(p);
+      const usable = Boolean(ref) && !legacy.includes(p);
+      const source = ref && usable ? "settings" : process.env[PROVIDER_ENV[p]] ? "env" : null;
       return [p, {
-        hasKey: Boolean(k),
-        source: s.keys?.[p] ? "settings" : (process.env[PROVIDER_ENV[p]] ? "env" : null),
-        hint: k ? `${k.slice(0, 4)}…${k.slice(-3)}` : "",
+        hasKey: Boolean(keyFor(p)),
+        source,
+        ref: ref ?? null,
+        refKind: refKindOf(ref),
+        legacy: legacy.includes(p),
         models: PROVIDER_MODELS[p],
       }];
     }),
@@ -99,8 +188,25 @@ export function publicSettings() {
     provider: s.provider ?? "deepseek",
     model: s.model ?? "deepseek-chat",
     providers,
+    legacy: {
+      count: legacy.length,
+      providers: legacy,
+      reason: legacy.length
+        ? "literal keys found in the settings file; they are NOT used. Run infra/migrate-settings-keys.py to move them behind a reference."
+        : null,
+    },
+    refHelp: "env:NAME, file:/abs/path[#dotted.path], vault:item#field, kms:key-id",
     registry: publicRegistry(),
   };
+}
+
+function refKindOf(ref: string | undefined): string | null {
+  if (!ref) return null;
+  try {
+    return describeRef(parseRef(ref, "ref")).kind;
+  } catch {
+    return null;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -132,12 +238,17 @@ export interface ScopeChoice {
 }
 
 export interface CompanyAiSettings {
-  provider?: Provider;                       // this business's default
+  provider?: Provider;                          // this business's default
   model?: string;
-  scopes?: Record<string, ScopeChoice>;      // aspect key → override
-  keys?: Partial<Record<Provider, string>>;  // optional per-business key
-  budgetCredits?: number;                    // monthly credit cap (0/absent = uncapped)
+  scopes?: Record<string, ScopeChoice>;         // aspect key → override
+  key_refs?: Partial<Record<Provider, string>>; // optional per-business credential REFERENCE
+  /** @deprecated literal keys from before references; reported, never used. */
+  keys?: Partial<Record<Provider, string>>;
+  budgetCredits?: number;                       // monthly credit cap (0/absent = uncapped)
 }
+
+/** Per-company literal keys found on disk and not used, by company. */
+const companyLegacy = new Map<string, Provider[]>();
 
 const COMPANIES_DIR = process.env.HELIX_COMPANIES_DIR ?? "/etc/helix/companies";
 
@@ -160,7 +271,9 @@ export async function loadAllCompanyAi(): Promise<number> {
         const raw = JSON.parse(
           await fs.readFile(path.join(COMPANIES_DIR, e.name, "ai.json"), "utf8"),
         ) as CompanyAiSettings;
-        companyAi.set(e.name, raw);
+        const { clean, legacy } = splitCompanyKeys(raw);
+        companyAi.set(e.name, clean);
+        if (legacy.length) companyLegacy.set(e.name, legacy);
         n++;
       } catch {
         // no ai.json for this business — fine
@@ -172,8 +285,40 @@ export async function loadAllCompanyAi(): Promise<number> {
   return n;
 }
 
+/**
+ * Keep only usable references. Literal keys are recorded as legacy and dropped, so a
+ * migration cannot be completed by accident by a process that silently kept reading
+ * them.
+ */
+function splitCompanyKeys(raw: CompanyAiSettings): { clean: CompanyAiSettings; legacy: Provider[] } {
+  const refs: Partial<Record<Provider, string>> = {};
+  const legacy: Provider[] = [];
+  for (const [p, v] of Object.entries(raw.key_refs ?? {})) {
+    if (!PROVIDERS.includes(p as Provider)) continue;
+    try {
+      parseRef(v, `key_refs.${p}`);
+      refs[p as Provider] = String(v).trim();
+    } catch {
+      legacy.push(p as Provider);
+    }
+  }
+  for (const [p, v] of Object.entries(raw.keys ?? {})) {
+    if (!PROVIDERS.includes(p as Provider)) continue;
+    if (typeof v === "string" && v.trim()) legacy.push(p as Provider);
+  }
+  const clean: CompanyAiSettings = { ...raw, key_refs: refs };
+  delete clean.keys;
+  return { clean, legacy: [...new Set(legacy)] };
+}
+
+export function legacyCompanyKeyProviders(orgId?: string): Provider[] {
+  if (!orgId) return [];
+  return [...(companyLegacy.get(orgId) ?? [])];
+}
+
 export async function saveCompanyAi(orgId: string, next: CompanyAiSettings): Promise<CompanyAiSettings> {
   companyAi.set(orgId, next);
+  if (!next.keys || !Object.keys(next.keys).length) companyLegacy.delete(orgId);
   const dir = path.join(COMPANIES_DIR, orgId);
   await fs.mkdir(dir, { recursive: true });
   const file = path.join(dir, "ai.json");
@@ -252,9 +397,24 @@ export function resolveModel(
   return { provider: "deepseek", model: builtinRegistryModel(), source: "built-in" };
 }
 
-/** Key for a provider, scoped: business key → account key → env. */
+/** Credential REFERENCE for a provider, scoped: business → account. Never resolves. */
+export function keyRefForProvider(provider: Provider, orgId?: string): string | undefined {
+  return getCompanyAi(orgId).key_refs?.[provider] || keyRefFor(provider);
+}
+
+/** Key for a provider, scoped and resolved at call time: business → account → env. */
 export function keyForProvider(provider: Provider, orgId?: string): string | undefined {
-  return getCompanyAi(orgId).keys?.[provider] || keyFor(provider);
+  const ref = getCompanyAi(orgId).key_refs?.[provider];
+  if (ref) {
+    try {
+      return resolveRef(parseRef(ref, `key_refs.${provider}`), { field: `key_refs.${provider}` });
+    } catch {
+      // A business reference that cannot resolve must not fall through to a
+      // different account's credential: that would silently bill the wrong tenant.
+      return undefined;
+    }
+  }
+  return keyFor(provider);
 }
 
 /** Monthly credit cap for a business (0 / undefined = uncapped). */
@@ -276,22 +436,56 @@ export function publicCompanyAi(orgId?: string) {
     effective: Object.fromEntries(ASPECTS.map((a) => [a.key, resolveModel(orgId, a.key)])),
     keys: Object.fromEntries(
       PROVIDERS.map((p) => {
-        const k = keyForProvider(p, orgId);
+        const ref = keyRefForProvider(p, orgId);
+        const legacy = legacyCompanyKeyProviders(orgId).includes(p);
         return [
           p,
           {
-            hasKey: Boolean(k),
-            source: c.keys?.[p] ? "business" : g.keys?.[p] ? "account" : process.env[PROVIDER_ENV[p]] ? "env" : null,
-            hint: k ? `${k.slice(0, 4)}…${k.slice(-3)}` : "",
+            hasKey: Boolean(keyForProvider(p, orgId)),
+            source: ref && !legacy ? "business" : keyRefFor(p) ? "account" : process.env[PROVIDER_ENV[p]] ? "env" : null,
+            ref: ref ?? null,
+            refKind: refKindOf(ref),
+            legacy,
             models: PROVIDER_MODELS[p],
           },
         ];
       }),
     ),
+    legacy: {
+      count: legacyCompanyKeyProviders(orgId).length,
+      providers: legacyCompanyKeyProviders(orgId),
+    },
     aspects: ASPECTS,
     providers: PROVIDERS,
     account: { provider: g.provider ?? "deepseek", model: g.model ?? "deepseek-chat" },
     budgetCredits: budgetCreditsFor(orgId),
     registry: publicRegistry(orgId),
   };
+}
+
+/**
+ * Validate a `{provider: value}` map from a request body into references.
+ *
+ * Empty string clears. Anything that is not a reference is refused with the field
+ * name in the message and no part of the value, and the caller turns that into a
+ * 400. Callers must NOT fall back to storing what arrived: a settings file that
+ * accepts an unknown string is a settings file that will eventually hold a key.
+ */
+export function collectKeyRefs(
+  input: Record<string, unknown>,
+  fieldPrefix: string,
+): { refs: Partial<Record<Provider, string>>; error?: { field: string; message: string } } {
+  const refs: Partial<Record<Provider, string>> = {};
+  for (const [p, raw] of Object.entries(input)) {
+    if (!PROVIDERS.includes(p as Provider)) continue;
+    if (raw === "" || raw === null) continue; // clears this provider
+    const field = `${fieldPrefix}.${p}`;
+    try {
+      refs[p as Provider] = parseRef(raw, field).raw;
+    } catch (e) {
+      const err = e as CredentialRefError;
+      return { refs, error: { field: err.field ?? field, message: err.message } };
+    }
+  }
+  return { refs };
 }

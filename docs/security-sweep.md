@@ -31,15 +31,19 @@ Adjacent findings that are NOT literals but matter just as much:
 
 | Where | What | Risk |
 | --- | --- | --- |
-| `dna-foundry/api/src/services/settings.ts:62-66` | dashboard-entered provider keys are written **plaintext** to the settings JSON (0600) | a backup or a mis-set permission exposes every provider key |
-| `dna-foundry/api/src/index.ts` `PUT /settings` | accepts `keys` in the request body | key travels through logs/proxies if the dashboard is ever exposed |
-| `dashboard/src/api.ts:10-26` | company + owner API keys kept in browser **localStorage** | any XSS or shared browser profile reads a tenant credential |
+| ~~`dna-foundry/api/src/services/settings.ts:62-66`~~ | **CLOSED 2026-12-15**: the file holds `key_refs` (`env:`/`file:`/`vault:`/`kms:`), a literal is refused and never used | see [credential-references.md](credential-references.md) |
+| ~~`dna-foundry/api/src/index.ts` `PUT /settings`~~ | **CLOSED 2026-12-15**: the body accepts references only; a literal is a 400 that names the field and never echoes the value | `test/credentials.test.mjs` |
+| ~~`dashboard/src/api.ts:10-26`~~ | **CLOSED 2026-12-15**: no `localStorage`; the break-glass key lives in memory and dies with the page | `grep -rn localStorage dashboard/src` finds only the comment explaining why |
 | live host | `/opt/helixmain/repos/helix-agent` has an `env` file with `HELIX_NSEC_HEX`/`NIPAE_NSEC` (0600) | correct today; any copy or `cat` into a log leaks the messaging identity |
 
-Recommendation, in order of value: (a) drop the localStorage keys and rely on the
-existing passkey session, (b) move provider keys behind a credential-ref (vault or
-root-only file) so the settings file holds `env:NAME`/`file:/path`, never a key,
-(c) add the scanner to CI with a failing exit code (it already exits 1).
+Recommendations (a) and (b) are done: the dashboard keys are memory-only and provider
+keys are references. What remains is (c) — the scanner is not wired into CI yet, so a
+secret is caught when someone runs it, not when it is committed.
+
+Honest state of the remaining risk: a `file:` reference still points at a 0600 file
+that root can read, and `vault:`/`kms:` have no adapter, so "vault references only" is
+true of the STORED SHAPE and not yet of the RESOLVER for those two kinds. Choosing a
+vault product is an owner decision and is reported as blocked, not guessed.
 
 ## 2. Routes without authorization
 

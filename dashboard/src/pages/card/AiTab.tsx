@@ -3,6 +3,7 @@ import { api } from '../../api'
 import { Icon } from '../../components/Icon'
 import { useCard } from './CardContext'
 import type { CompanyAiResponse, CompanyAiPatch } from '../../api'
+import { isCredentialRef, REF_HELP } from '../../lib/credentials'
 
 const PROVIDER_LABEL: Record<string, string> = {
   deepseek: 'DeepSeek', openai: 'OpenAI', anthropic: 'Anthropic', gemini: 'Google Gemini',
@@ -199,10 +200,12 @@ export function AiTab() {
 
       {/* Per-business keys */}
       <section className="glass reveal reveal-4" style={{ padding: 'var(--pad)' }}>
-        <div className="h2" style={{ marginBottom: 4 }}>Keys for this business</div>
+        <div className="h2" style={{ marginBottom: 4 }}>Credentials for this business</div>
         <div className="sub" style={{ marginBottom: 14 }}>
-          Optional. A business key overrides the account key for every call it makes.
-          Stored 0600 at /etc/helix/companies/{orgId}/ai.json — never sent back to the browser.
+          Optional. A business credential overrides the account one for every call this
+          business makes. Store a <b>reference</b> (<span className="mono">env:NAME</span>,{' '}
+          <span className="mono">file:/path#field</span>, <span className="mono">vault:item#field</span>,{' '}
+          <span className="mono">kms:key</span>), never the key: ai.json (0600) is copied with the tenant.
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           {providers.map((p) => {
@@ -218,23 +221,27 @@ export function AiTab() {
                     {info?.hasKey ? `set · ${info.source}` : 'not set'}
                   </span>
                 </div>
-                <div className="sub mono" style={{ minWidth: 70, fontSize: '.72rem' }}>
-                  {info?.hasKey ? info.hint : '—'}
+                <div className="sub mono" style={{ minWidth: 70, fontSize: '.72rem', wordBreak: 'break-all' }}>
+                  {info?.legacy ? 'legacy literal' : info?.ref ?? (info?.hasKey ? 'account/env fallback' : '—')}
                 </div>
-                <input style={{ ...inputStyle, flex: 1, minWidth: 180 }} type="password"
-                  placeholder={info?.hasKey ? 'replace key…' : 'paste key…'}
+                <input style={{ ...inputStyle, flex: 1, minWidth: 180 }} type="text" spellCheck={false}
+                  placeholder={info?.ref ? 'replace reference…' : 'env:OPENAI_API_KEY'}
                   value={drafts[p] ?? ''}
                   onChange={(e) => setDrafts((s) => ({ ...s, [p]: e.target.value }))} />
                 <button className="btn" disabled={busy || !(drafts[p] ?? '').trim()}
                   onClick={async () => {
                     const v = (drafts[p] ?? '').trim()
                     if (!v) return
-                    await save({ keys: { [p]: v } }, `${PROVIDER_LABEL[p] ?? p} key saved for this business.`)
+                    if (!isCredentialRef(v)) {
+                      setMsg({ kind: 'bad', text: `That is a key, not a reference — refused and not sent. Allowed forms: ${REF_HELP}` })
+                      return
+                    }
+                    await save({ keys: { [p]: v } }, `${PROVIDER_LABEL[p] ?? p} credential reference saved for this business.`)
                     setDrafts((s) => ({ ...s, [p]: '' }))
                   }}>Save</button>
                 {info?.source === 'business' && (
                   <button className="btn btn-ghost" style={{ color: 'var(--bad)' }} disabled={busy}
-                    onClick={() => save({ keys: { [p]: '' } }, `${PROVIDER_LABEL[p] ?? p} key cleared.`)}>Clear</button>
+                    onClick={() => save({ keys: { [p]: '' } }, `${PROVIDER_LABEL[p] ?? p} credential cleared.`)}>Clear</button>
                 )}
               </div>
             )

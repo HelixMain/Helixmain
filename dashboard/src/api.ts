@@ -7,30 +7,36 @@
 const BASE = '/api'
 const GK_BASE = '/gk'
 
-// API credentials. Entered by the owner at login and kept in localStorage — NOT
-// baked into the bundle, because anything shipped in a Vite build is public.
-const KEY_STORE = 'helix_api_key'
-const OWNER_STORE = 'helix_owner_key'
+// Break-glass credentials, in MEMORY ONLY.
+//
+// These used to live in localStorage. That put a company API key in a place any
+// script on the origin can read, and left it there after the browser was closed,
+// on a shared laptop, for ever. The passkey session cookie is the real credential
+// (HttpOnly, SameSite, server-side expiry); this is the emergency path for a device
+// whose WebAuthn is broken, so it lasts exactly as long as the page does.
+//
+// The cost is honest and visible: a reload asks for the key again. That is the
+// point — a credential that survives a reload is a credential on disk.
+let breakGlassApiKey = ''
+let breakGlassOwnerKey = ''
 
-export function getApiKey(): string {
-  return localStorage.getItem(KEY_STORE) ?? ''
+export function setBreakGlassKeys(apiKey: string, ownerKey?: string): void {
+  breakGlassApiKey = apiKey.trim()
+  breakGlassOwnerKey = (ownerKey ?? '').trim()
 }
-export function setApiKey(k: string): void {
-  localStorage.setItem(KEY_STORE, k)
-}
-export function setOwnerKey(k: string): void {
-  localStorage.setItem(OWNER_STORE, k)
+export function hasBreakGlassKey(): boolean {
+  return breakGlassApiKey !== ''
 }
 export function clearKeys(): void {
-  localStorage.removeItem(KEY_STORE)
-  localStorage.removeItem(OWNER_STORE)
+  breakGlassApiKey = ''
+  breakGlassOwnerKey = ''
 }
 
 /** Sign out, for real.
  *
  *  Three things, and skipping any one of them leaves the user signed in:
  *   - the server must clear the HttpOnly session cookie;
- *   - the break-glass keys must go too, or a stored key silently re-authenticates
+ *   - the break-glass keys must go too, or an in-memory key silently re-authenticates
  *     the very next request and the "sign out" did nothing;
  *   - the page must reload, so in-memory state (cards, agent chat, any open
  *     drawer) does not outlive the session it was loaded under.
@@ -77,13 +83,12 @@ export async function sessionInfo(): Promise<SessionInfo | null> {
   }
 }
 
-/** Credential headers — only for the app API, never for the gatekeeper proxy. */
+/** Credential headers — only for the app API, never for the gatekeeper proxy.
+ *  Reads memory, never storage: nothing here can outlive the page. */
 function authHeaders(): Record<string, string> {
-  const k = localStorage.getItem(KEY_STORE)
-  const o = localStorage.getItem(OWNER_STORE)
   const h: Record<string, string> = {}
-  if (k) h['x-api-key'] = k
-  if (o) h['x-owner-key'] = o
+  if (breakGlassApiKey) h['x-api-key'] = breakGlassApiKey
+  if (breakGlassOwnerKey) h['x-owner-key'] = breakGlassOwnerKey
   return h
 }
 
@@ -343,7 +348,11 @@ export interface CompileResult {
 export interface ProviderInfo {
   hasKey: boolean
   source: 'settings' | 'env' | null
-  hint: string
+  /** The credential REFERENCE, e.g. `env:OPENAI_API_KEY`. Never a value. */
+  ref: string | null
+  refKind: 'env' | 'file' | 'vault' | 'kms' | null
+  /** A literal key is still sitting in the file and is not being used. */
+  legacy: boolean
   models: string[]
 }
 export interface SettingsResponse {
@@ -351,6 +360,8 @@ export interface SettingsResponse {
   provider: string
   model: string
   providers: Record<string, ProviderInfo>
+  legacy: { count: number; providers: string[]; reason: string | null }
+  refHelp: string
 }
 
 // ---------------------------------------------------------------------------
@@ -429,7 +440,11 @@ export interface AiAspect { key: string; label: string; hint: string }
 export interface AiKeyInfo {
   hasKey: boolean
   source: 'business' | 'account' | 'env' | null
-  hint: string
+  /** The reference stored for this business, if any. Never a value. */
+  ref: string | null
+  refKind: 'env' | 'file' | 'vault' | 'kms' | null
+  /** A literal key is still in ai.json and is not used. */
+  legacy: boolean
   models: string[]
 }
 
@@ -443,6 +458,7 @@ export interface CompanyAiResponse {
   scopes: Record<string, { provider?: string; model?: string }>
   effective: Record<string, AiEffective>
   keys: Record<string, AiKeyInfo>
+  legacy: { count: number; providers: string[] }
   aspects: AiAspect[]
   providers: string[]
   account: { provider: string; model: string }
@@ -662,7 +678,9 @@ export const api = {
 
   // Runtime settings — provider / model / API keys
   getSettings: () => get<SettingsResponse>('/settings'),
-  saveSettings: (body: { provider?: string; model?: string; keys?: Record<string, string> }) =>
+  saveSettings: (body: {
+    provider?: string; model?: string; keys?: Record<string, string>; key_refs?: Record<string, string>
+  }) =>
     request<SettingsResponse>('PUT', '/settings', body),
 
   // Per-business AI — which model each aspect of THIS business runs on.

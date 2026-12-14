@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Icon } from './Icon'
-import { auth, sessionInfo, setApiKey, setOwnerKey } from '../api'
+import { auth, sessionInfo, setBreakGlassKeys } from '../api'
 
 /*
  * One credential. The owner unlocks with a passkey — no PIN, no pasted API key.
@@ -131,10 +131,14 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
 
   const unlockWithKey = () => run(async () => {
     if (!key.trim()) throw new Error('API key required')
-    setApiKey(key.trim())
-    if (owner.trim()) setOwnerKey(owner.trim())
+    // Memory only: not localStorage, not sessionStorage. A reload asks again, which
+    // is the trade for not leaving a company key readable on a shared laptop.
+    setBreakGlassKeys(key.trim(), owner.trim())
     const s = await sessionInfo()
-    if (!s?.ok) throw new Error('key rejected')
+    if (!s?.ok) {
+      setBreakGlassKeys('')
+      throw new Error('key rejected')
+    }
     setState('open')
   })
 
@@ -208,6 +212,9 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
                 style={{ ...field, fontFamily: 'var(--mono, monospace)', fontSize: '.82rem' }} />
               <button className="btn" disabled={busy} onClick={unlockWithKey}
                 style={{ justifyContent: 'center', padding: '.55rem', fontSize: '.85rem' }}>Unlock with key</button>
+              <div className="sub" style={{ fontSize: '.68rem', lineHeight: 1.5 }}>
+                The key is kept in this tab’s memory only and is gone on reload.
+              </div>
             </div>
           ) : (
             <button onClick={() => setShowKeyFallback(true)}
