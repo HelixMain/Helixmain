@@ -34,6 +34,11 @@ export function SettingsLayout() {
     { to: '/settings/billing',   label: 'Billing',   icon: 'card' },
     { to: '/settings/approvals', label: 'Approvals', icon: 'approvals', badge: pending ?? undefined },
     { to: '/settings/security',  label: 'Security',  icon: 'approvals' },
+    { to: '/settings/identity',  label: 'SID identity', icon: 'shield' },
+    { to: '/settings/communications', label: 'Communications', icon: 'bell' },
+    { to: '/settings/media',     label: 'Avatar & media', icon: 'layers' },
+    { to: '/settings/console',   label: 'Developer console', icon: 'flask' },
+    { to: '/settings/network',   label: 'Agent network', icon: 'users' },
   ]
 
   return (

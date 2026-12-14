@@ -14,6 +14,11 @@ import { VoiceStudioPage }   from './pages/VoiceStudioPage'
 import { PortfolioPage }     from './pages/PortfolioPage'
 import { BillingPage }       from './pages/BillingPage'
 import { SecurityPage }      from './pages/SecurityPage'
+import { SidIdentityPage }   from './pages/SidIdentityPage'
+import { CommunicationsPage } from './pages/CommunicationsPage'
+import { AvatarMediaPage }    from './pages/AvatarMediaPage'
+import { DevConsolePage }     from './pages/DevConsolePage'
+import { AgentNetworkPage }   from './pages/AgentNetworkPage'
 import { SettingsPage }      from './pages/SettingsPage'
 import { SettingsLayout }    from './pages/SettingsLayout'
 
@@ -56,6 +61,11 @@ export default function App() {
           <Route path="billing"   element={<BillingPage />} />
           <Route path="approvals" element={<ApprovalsPage />} />
           <Route path="security" element={<SecurityPage />} />
+          <Route path="identity" element={<SidIdentityPage />} />
+          <Route path="communications" element={<CommunicationsPage />} />
+          <Route path="media" element={<AvatarMediaPage />} />
+          <Route path="console" element={<DevConsolePage />} />
+          <Route path="network" element={<AgentNetworkPage />} />
         </Route>
 
         {/* Leads — the ACCOUNT OWNER's client acquisition. Deliberately NOT a

@@ -202,6 +202,25 @@ dashboard surface, and six "present" modules fail at least one of the four tests
 automation). The checklist should read 1 present, 6 partial, 8 absent — not 15 modules
 assumed working because the routes exist.
 
+## Post-audit update (2026-12-14, MASTER section 11 first slices)
+
+Built as real settings screens on existing endpoints (dashboard tests in
+`test/modulesScreens.test.mjs`, 19 pass; build green):
+
+| Module | Screen | Endpoint(s) |
+| --- | --- | --- |
+| SID identity | `/settings/identity` | `GET /companies/:id/agents` |
+| Communications | `/settings/communications` | `GET /channels/:companyId` |
+| Avatar/media | `/settings/media` | `GET /images/:companyId`, `POST /images/generate` |
+| Developer console | `/settings/console` | `GET /admin/health`, `GET /admin/sessions` (operator-only, refusal named), `GET /health/:companyId` |
+| Agent network | `/settings/network` | `GET /agents` |
+
+Still absent — named gaps, no endpoint exists to wire (no placeholder
+screens built): **memory/knowledge** (no memory read endpoint in the API),
+**tools/skills** (tool catalogue lives in the gatekeeper service, not the
+dashboard API), **marketplace** (no marketplace endpoint; pricing/payment
+stay user-owned decisions). Each needs its endpoint designed first.
+
 ## Reproduce
 
 ```bash
