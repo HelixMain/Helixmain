@@ -14,6 +14,7 @@
 /// before calling HoldQueue::approve(). Minting the receipt is atomic with approval.
 /// Anyone who can POST to /held/:id/approve must first win a WebAuthn ceremony
 /// against a registered passkey — there is no other code path to approval.
+use crate::permissions::{self, Permission, ToolCatalogue, ToolPolicy};
 use crate::receipt_signer::ReceiptSigner;
 use crate::sidecar::{self, SidecarResponse};
 use crate::types::{Action, ActionRequest, Card, GateContext, PolicySeed, ToolAllowlist};
@@ -44,6 +45,11 @@ pub struct LoadedPolicy {
     pub card: Card,
     pub policy_seed: PolicySeed,
     pub tool_allowlist: ToolAllowlist,
+    /// The tools that exist at all. A grant without a declaration is a name nobody
+    /// checked, so this is part of the policy rather than an optional extra: an empty
+    /// catalogue denies every tool, loudly, instead of letting the allowlist decide
+    /// alone.
+    pub catalogue: ToolCatalogue,
 }
 
 pub struct AppState {
@@ -235,6 +241,33 @@ async fn invoke(
         session: req.session,
         action,
     };
+
+    // Permission scope first: does this tool exist, and was this card granted it?
+    // Checked before the 7 gates so an undeclared name cannot borrow a gate trail,
+    // and before any forward, so a refusal costs nothing and changes nothing. An
+    // action with no tool (birth/think) is not scoped here: there is no tool to scope,
+    // and the gates still judge it.
+    if let Some(tool) = &ctx.action.tool {
+        let decision = permissions::check(
+            ToolPolicy::Loaded {
+                catalogue: &policy.catalogue,
+                granted: &policy.tool_allowlist,
+            },
+            tool,
+        );
+        if let Permission::Denied(receipt) = decision {
+            return Ok((
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({
+                    "status": "denied",
+                    "action_id": action_id,
+                    "reason": "permission",
+                    "permission_receipt": receipt,
+                })),
+            )
+                .into_response());
+        }
+    }
 
     match sidecar::dispatch(&state.gatekeeper, &ctx) {
         SidecarResponse::Forwarded { body } => {

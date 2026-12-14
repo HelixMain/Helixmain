@@ -1,0 +1,13 @@
+{
+  "tools": [
+    { "tool": "kb.search", "purpose": "answer from the approved knowledge base", "consequential": false },
+    { "tool": "customer.lookup", "purpose": "read a customer record", "consequential": false },
+    { "tool": "order.lookup", "purpose": "read an order", "consequential": false },
+    { "tool": "conversation.summarize", "purpose": "summarise a conversation", "consequential": false },
+    { "tool": "ticket.create", "purpose": "open a support ticket", "consequential": true },
+    { "tool": "ticket.update", "purpose": "update a support ticket", "consequential": true },
+    { "tool": "telephony.place_call", "purpose": "place an outbound call", "consequential": true },
+    { "tool": "refunds", "purpose": "issue a refund (high risk, held for approval)", "consequential": true },
+    { "tool": "email.bulk_send", "purpose": "send a bulk email campaign (declared, not granted to this card)", "consequential": true }
+  ]
+}

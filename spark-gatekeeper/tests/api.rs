@@ -10,6 +10,7 @@ use axum::{
 use http_body_util::BodyExt;
 use spark_gatekeeper::{
     api::{AppState, LoadedPolicy},
+    permissions::ToolCatalogue,
     gates::rhythm::{InMemoryRateLimitStore, RhythmGate},
     hold_queue::HoldQueue,
     types::{Action, ActionKind, Card, GateContext, GateResult, GateTrail, PolicySeed, Session, ToolAllowlist, Verdict},
@@ -21,6 +22,7 @@ use tower::ServiceExt;
 const SANTINOS_V4_CARD: &str = include_str!("fixtures/dna_c1640d90_v4.json");
 const SANTINOS_V4_POLICY_SEED: &str = include_str!("fixtures/policy_seed_v4.json");
 const SANTINOS_V4_TOOL_ALLOWLIST: &str = include_str!("fixtures/tool_allowlist_v4.json");
+const SANTINOS_V4_TOOL_CATALOGUE: &str = include_str!("fixtures/tool_catalogue_v4.json");
 
 fn load() -> (Card, PolicySeed, ToolAllowlist) {
     (
@@ -51,7 +53,12 @@ fn make_app_with_policy(gatekeeper: Arc<SparkGatekeeper>) -> axum::Router {
             gatekeeper,
             "localhost",
             "http://localhost:9100",
-            LoadedPolicy { card, policy_seed, tool_allowlist },
+            LoadedPolicy {
+                card,
+                policy_seed,
+                tool_allowlist,
+                catalogue: ToolCatalogue::from_json(SANTINOS_V4_TOOL_CATALOGUE).unwrap(),
+            },
             String::new(),
         )
         .unwrap(),
@@ -376,4 +383,65 @@ async fn invoke_draft_deploy_is_denied() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "draft deploy should be denied, got {v}");
     assert_eq!(v["status"], "denied");
+}
+
+// ── POST /invoke — permission scope (permissions.rs), before the gates ────────
+
+#[tokio::test]
+async fn invoke_an_undeclared_tool_is_denied_with_a_permission_receipt() {
+    let app = make_app_with_policy(make_gatekeeper());
+    let (status, v) = post_invoke(
+        app,
+        serde_json::json!({"kind": "act", "tool": "mcp.delete_everything"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "got {v}");
+    assert_eq!(v["status"], "denied");
+    assert_eq!(v["reason"], "permission");
+    let receipt = &v["permission_receipt"];
+    assert_eq!(receipt["code"], "TOOL_UNDECLARED");
+    assert_eq!(receipt["tool"], "mcp.delete_everything");
+    assert!(
+        receipt["reason"].as_str().unwrap().contains("mcp.delete_everything"),
+        "the receipt must name the tool: {v}"
+    );
+    // Refused BEFORE the gates ran: no gate trail, because there was no action to judge.
+    assert!(v.get("receipt").is_none(), "a permission denial must not borrow a gate trail: {v}");
+}
+
+#[tokio::test]
+async fn invoke_a_declared_but_not_granted_tool_is_denied() {
+    // email.bulk_send is in the catalogue, not in this card's allowlist.
+    let app = make_app_with_policy(make_gatekeeper());
+    let (status, v) = post_invoke(
+        app,
+        serde_json::json!({"kind": "act", "tool": "email.bulk_send"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "got {v}");
+    assert_eq!(v["permission_receipt"]["code"], "TOOL_NOT_GRANTED");
+    assert!(
+        v["permission_receipt"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("not granted"),
+        "{v}"
+    );
+}
+
+#[tokio::test]
+async fn invoke_a_granted_tool_still_reaches_the_gates() {
+    // kb.search is declared and granted. It must NOT be refused by the permission
+    // layer; whatever the gates decide is the gates' answer.
+    let app = make_app_with_policy(make_gatekeeper());
+    let (status, v) = post_invoke(
+        app,
+        serde_json::json!({"kind": "act", "tool": "kb.search"}),
+    )
+    .await;
+    assert_ne!(v["reason"], "permission", "a granted tool must reach the gates: {v}");
+    assert!(
+        status == StatusCode::OK || status == StatusCode::ACCEPTED || status == StatusCode::FORBIDDEN,
+        "unexpected status {status}: {v}"
+    );
 }

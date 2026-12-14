@@ -8,9 +8,14 @@
 ///   SPARK_CARD            — card JSON            } loaded once at startup to
 ///   SPARK_POLICY_SEED     — policy-seed.json     } enable POST /invoke. Unset →
 ///   SPARK_TOOL_ALLOWLIST  — tool-allowlist.json  } /invoke answers 503.
+///   SPARK_TOOL_CATALOGUE  — tool-catalogue.json  } (optional) the tools that EXIST.
+///                             Unset → empty catalogue → every tool call is refused as
+///                             TOOL_UNDECLARED. Deny by default, on purpose: a card's
+///                             allowlist alone must not name a tool nobody declared.
 ///   TOOL_BUS_URL          — MCP tool bus an `allow` verdict forwards to (optional)
 use spark_gatekeeper::{
     api::LoadedPolicy,
+    permissions::ToolCatalogue,
     gates::rhythm::{InMemoryRateLimitStore, RhythmGate},
     hold_queue::HoldQueue,
     types::{Card, PolicySeed, ToolAllowlist},
@@ -55,14 +60,39 @@ fn load_policy() -> Option<LoadedPolicy> {
     let policy_seed: PolicySeed = read_json(&seed_p, "policy seed")?;
     let tool_allowlist: ToolAllowlist = read_json(&tool_p, "tool allowlist")?;
 
+    // The declared tool set. Unset is not "no rules": it is a state in which every
+    // tool is undeclared, and saying so loudly beats a card allowlist deciding alone.
+    let catalogue = match std::env::var("SPARK_TOOL_CATALOGUE").ok() {
+        Some(path) => match std::fs::read_to_string(&path) {
+            Ok(raw) => match ToolCatalogue::from_json(&raw) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("  Catalogue:   refused ({path}: {e})");
+                    eprintln!("               POST /invoke stays disabled until it parses");
+                    return None;
+                }
+            },
+            Err(e) => {
+                eprintln!("  Catalogue:   unreadable ({path}: {e})");
+                return None;
+            }
+        },
+        None => {
+            eprintln!("  Catalogue:   NONE loaded — every tool call will be DENIED");
+            eprintln!("               set SPARK_TOOL_CATALOGUE to the declared tool list");
+            ToolCatalogue::empty()
+        }
+    };
+
     eprintln!(
-        "  Policy:      {} v{} loaded ({} rules, {} tools)",
+        "  Policy:      {} v{} loaded ({} rules, {} granted, {} declared)",
         card.id,
         card.version,
         policy_seed.rules.len(),
-        tool_allowlist.tools.len()
+        tool_allowlist.tools.len(),
+        catalogue.len()
     );
-    Some(LoadedPolicy { card, policy_seed, tool_allowlist })
+    Some(LoadedPolicy { card, policy_seed, tool_allowlist, catalogue })
 }
 
 #[tokio::main]
