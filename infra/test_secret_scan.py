@@ -1,0 +1,101 @@
+"""Tests for the credential sweep itself.
+
+A scanner nobody tested is a scanner that quietly stops finding things. These
+cases plant a fake credential in a temp git repo and assert the sweep sees it,
+and that a placeholder or a regex pattern is NOT reported as blocking.
+"""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+
+SCANNER = Path(__file__).resolve().with_name("secret-scan.py")
+
+
+def run_scanner(root: Path) -> dict:
+    # Run the COPY inside the temp tree: the scanner resolves its root from its
+    # own location, so running the original would scan this repo instead.
+    out = subprocess.run(
+        [sys.executable, str(root / "infra" / "secret-scan.py"), "--json"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+    )
+    return json.loads(out.stdout or "{}")
+
+
+class SecretScanTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
+        # Point the scanner at THIS repo's logic but the temp tree's files: the
+        # scanner resolves ROOT from its own location, so copy it in.
+        (self.root / "infra").mkdir()
+        (self.root / "infra" / "secret-scan.py").write_text(SCANNER.read_text())
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write(self, rel: str, text: str):
+        p = self.root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+
+    def scan(self):
+        subprocess.run(["git", "add", "-A"], cwd=self.root, check=True)
+        return run_scanner(self.root)
+
+    def test_a_live_looking_key_is_blocking(self):
+        self.write("src/config.ts", 'const key = "sk-proj-AbCdEf0123456789AbCdEf0123";\n')
+        res = self.scan()
+        self.assertEqual(res["blocking"], 1)
+        finding = res["findings"][0]
+        self.assertEqual(finding["kind"], "openai_style_key")
+        # The report must redact: a scan artefact never carries the secret.
+        self.assertNotIn("AbCdEf0123456789AbCdEf0123", json.dumps(res))
+
+    def test_github_token_and_private_key_header_are_found(self):
+        self.write("scripts/push.sh", "TOKEN=ghp_0123456789abcdefghijABCDEFGHIJ\n")
+        self.write("certs/leak.pem", "-----BEGIN RSA PRIVATE KEY-----\nMIIE...\n")
+        res = self.scan()
+        kinds = {f["kind"] for f in res["findings"]}
+        self.assertIn("github_token", kinds)
+        self.assertIn("private_key_block", kinds)
+
+    def test_placeholder_in_a_test_file_is_not_blocking(self):
+        self.write("dna-foundry/api/test/x.test.mjs", 'const key = "test-key-placeholder-123";\n')
+        res = self.scan()
+        self.assertEqual(res["blocking"], 0)
+
+    def test_regex_pattern_is_not_reported_as_a_credential(self):
+        self.write("infra/rotate.sh", 'm = re.search(r\'api_key = "(sk-[0-9a-fA-F]+)"\', text)\n')
+        res = self.scan()
+        self.assertEqual(res["blocking"], 0)
+        self.assertTrue(any(f["kind"].endswith("_pattern") for f in res["findings"]))
+
+    def test_nostr_secret_is_found(self):
+        self.write("infra/env.sample", "NIPAE_NSEC=nsec1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n")
+        res = self.scan()
+        self.assertTrue(any(f["kind"] == "nostr_secret" for f in res["findings"]))
+
+
+class ThisRepoIsClean(unittest.TestCase):
+    def test_the_real_repo_has_no_blocking_credential_literal(self):
+        out = subprocess.run(
+            [sys.executable, str(SCANNER), "--json"],
+            cwd=SCANNER.parents[1],
+            capture_output=True,
+            text=True,
+        )
+        res = json.loads(out.stdout)
+        self.assertEqual(res["blocking"], 0, json.dumps([f for f in res["findings"] if f["blocking"]], indent=2))
+
+
+if __name__ == "__main__":
+    unittest.main()
