@@ -17,7 +17,6 @@ FIXTURES = ROOT / "infra" / "fixtures" / "telephony"
 DID_MAP = FIXTURES / "did_routes.json"
 SID_CARDS = FIXTURES / "sid_cards" / "eco.json"
 
-CARD_HASH = "7e84bd3651d3b30c927b0cd15c3800d2a86e1f51486c44e7bf992722652bfe3a"
 MAPPED_DID = "+15550100100"
 UNMAPPED_DID = "+15550109999"
 
@@ -157,14 +156,12 @@ class InboundRouterIntegrationTests(unittest.TestCase):
     def test_mapped_did_is_accepted_and_reaches_the_pipeline(self):
         result = self.mod.accept_call(self.router, MAPPED_DID)
         self.assertTrue(result["accepted"], result)
-        # Canonical binding form (agent-phone fc5b5c7): underscore SID id and the
-        # acting hash carried so grounding can re-check it.
+        # Canonical binding form: underscore SID id, the card ID (not a digest) and
+        # the acting hash, carried so grounding can re-check it. D9 is settled at
+        # agent-phone c05de82: card_id is the id again and the digest is card_hash.
         self.assertEqual(result["sid_id"], "sid_eco-voice-reception")
+        self.assertEqual(result["card_id"], "dna_eco_voice")
         self.assertEqual(len(result["acting_hash"]), 64)
-        # CONTRACT DIFF D9: agent-phone's `card_id` slot holds the card HASH
-        # (^[0-9a-f]{64}$), while the contract keeps card_id as the id and puts the
-        # hash in card_hash. Until D9 is settled, this is the hash.
-        self.assertEqual(result["card_id"], CARD_HASH)
         self.assertEqual(len(self.pipeline.live_calls()), 1)
         self.assertEqual(self.started[0].did, MAPPED_DID)
 
@@ -174,6 +171,27 @@ class InboundRouterIntegrationTests(unittest.TestCase):
         self.assertEqual(result["code"], "UnmappedDidError")
         self.assertEqual(list(self.pipeline.live_calls()), [])
         self.assertEqual(self.started, [])
+
+    def test_binding_signatures_verify_against_agent_phone_fixtures(self):
+        """The door-side check must accept agent-phone's own records.
+
+        Their fixtures are signed over the amended body with throwaway keys (the
+        private halves are discarded), so the signer is pinned from each record's
+        `signer_pubkey`: that is exactly what a deployment verifies against, and
+        it proves the canonical-body rule agrees across the two implementations.
+        """
+        import json as _json
+
+        phone_dir = _sibling("agent-phone")
+        fixture = phone_dir / "fixtures" / "agent_bindings.json" if phone_dir else None
+        if fixture is None or not fixture.is_file():
+            self.skipTest("agent-phone fixtures not available")
+        records = _json.loads(fixture.read_text())
+        self.assertTrue(records, "their fixture is empty")
+        self.assertTrue(any(r.get("signature") for r in records), "their fixtures are unsigned")
+        phone = self.mod._agent_phone()
+        # No exception means every signed record verified on the bytes as written.
+        self.mod._verify_binding_signatures(phone, records)
 
     def test_mapped_did_without_sid_card_is_refused(self):
         # +15550100101 is mapped to an agent that has no SID/CARD binding.

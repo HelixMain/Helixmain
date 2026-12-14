@@ -35,12 +35,12 @@ tenant fails before audio instead of mid-sentence.
 The tenant argument keeps a call inside one company: there is no global
 binding file to fall through to.
 
-Two compatibility shims exist and are tagged with contract diffs D8/D9 in
-`agent-os/contracts/agent-identity-binding.md`: agent-phone's loader calls the
-discriminator `type` and requires `card_id` to be a 64-hex card HASH, so OMO
-maps `schema` -> `type` and sends `card_hash` in that slot. Signatures are
-verified on the ORIGINAL record bytes before either mapping, because the mapping
-changes the canonical body.
+No field mapping happens at the boundary: the record is verified and handed to
+`AgentBindingRegistry.from_records` byte for byte. Diffs D8 (the `schema`/`type`
+discriminator) and D9 (`card_id` vs `card_hash`) were both settled at agent-phone
+`c05de82`, which removed the `type` alias and restored `card_id` to the card id;
+the shim that used to bridge them is gone, because any renaming breaks the
+signature it is supposed to preserve.
 
 ## Call sites
 

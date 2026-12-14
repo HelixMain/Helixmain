@@ -32,7 +32,7 @@ publishes or reads must be reducible to these bytes.
 | `schema` | const | `helix.agent-identity-binding/1`. Unknown value → refuse, do not guess. |
 | `sid_id` | string | `^sid_[a-z0-9][a-z0-9-]*$`, at most 96. Underscore form, hyphens inside. |
 | `card_id` | string | `^[A-Za-z0-9][A-Za-z0-9_.-]{2,63}$`. The card id, not the company slug: a slug can be renamed, a card id is what hashes and memory namespaces reference. |
-| `card_hash` | string, optional | `^[0-9a-f]{64}$`. The full canonical card hash. `card_id` names the card, `card_hash` pins its exact bytes. See diff D9: agent-phone currently identifies a card by hash in its `card_id` slot. |
+| `card_hash` | string, optional | `^[0-9a-f]{64}$`. The full canonical card hash. `card_id` names the card, `card_hash` pins its exact bytes, so a reader that identifies a card by digest never has to overload the id. |
 | `acting_hash` | string | `^[0-9a-f]{64}$`. Bare lowercase hex, **no `sha256:` prefix**. The ACTING hash, not the full card hash: a bookkeeping edit must not invalidate a live binding. |
 | `pubkey` | object | `{alg, encoding, value}`. The runtime key that will act under the binding. `ed25519`+`hex` for mesh and telephone; `secp256k1-xonly`+`bech32` for a Nostr npub. |
 | `door` | enum | `browser` \| `mesh` \| `telephone`. Door-scoped on purpose: a telephone registry entry must not authorise a browser session just because both name the same card. |
@@ -175,6 +175,11 @@ The production path is unchanged: `/etc/helix/telephony/sid_cards/<tenant>.json`
 tenant. The name is kept for existing deployments; `bindings_path()` is the
 alias new code should call.
 
+The record goes to `AgentBindingRegistry.from_records` **unchanged**: OMO
+verifies the signature on those bytes and passes the same object on. Since
+agent-phone `c05de82` there is no field renaming and no digest in the `card_id`
+slot, so the bytes a door verifies are the bytes that were signed.
+
 ## Contract diffs (for Bino to route)
 
 | # | Repo | Diff | Why it matters |
@@ -186,8 +191,8 @@ alias new code should call.
 | D5 | ~~agent-phone + OMO registry writer~~ **settled for OMO** | SID ids in underscore form (`sid_eco-voice-reception`); the colon form stays only at a boundary that normalises it | the schema, the fixtures and OMO's loader all use the underscore form now |
 | D6 | all three doors | declare the key algorithm, not just the key string | an npub and a 32-byte hex both look like "a pubkey"; a verifier that guesses the curve reports a valid identity as broken |
 | D7 | agent-voice | invite-token allow-list signs with the company identity key under `helix.invite-token/1` with `purpose` in the body | keeps an invite from being replayable as a binding, and stops a fourth key from appearing |
-| D8 | agent-phone | accept `schema` (the contract's discriminator), or the contract renames it to `type`; also accept `signer_pubkey` as `{alg, encoding, value}` | `AgentBinding.from_record` refuses `schema`, so OMO drops it at the boundary. Dropping a field changes the canonical body, so a record that arrives stripped can no longer verify its own signature. OMO verifies on the original bytes before adapting; any other door that receives an adapted record cannot |
-| D9 | agent-phone | accept `card_id` as the card id and `card_hash` as the digest | its loader requires `card_id` to be `^[0-9a-f]{64}$`, so OMO must put the HASH in that slot and keep the real id out. Every call record then reports a hash where the contract promises an id |
+| D8 | ~~agent-phone~~ **settled at `c05de82`** | `schema` is a required signed field, `type` is refused, `signer_pubkey` is a key object | OMO's schema-to-type shim is deleted: the record is verified on, and handed over as, the same bytes. An adapter that renames a field cannot preserve a signature, which is why "the door maps it" was never a fix |
+| D9 | ~~agent-phone~~ **settled at `c05de82`** | `card_id` is the card id, `card_hash` the digest | agent-phone reads the id from `card_id` again and the digest from `card_hash`, so call records report an id where the contract promises an id |
 | D10 | ~~agent-phone~~ **settled** | timestamps are integer unix seconds | matches the canonical-body rule: one spelling of an instant. Contract updated from RFC 3339 strings, which allowed three |
 
 Not verified here, because OMO does not read the other repositories: the exact

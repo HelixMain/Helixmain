@@ -245,38 +245,6 @@ def _verify_binding_signatures(phone: Any, records: list[dict[str, Any]]) -> Non
             ) from exc
 
 
-def _for_agent_phone(record: dict[str, Any]) -> dict[str, Any]:
-    """Adapt one canonical record to what agent-phone's loader accepts today.
-
-    CONTRACT DIFF D8: `AgentBinding.from_record` refuses any field outside its own
-    allow-list, and that list omits `schema`. The discriminator is required by
-    `agent-os/contracts/agent-identity-binding.json`, so the record keeps it on the
-    wire and this shim drops it at the one boundary that cannot read it.
-
-    Order matters: the signature is verified on the ORIGINAL bytes, because
-    removing a field changes the canonical body and would invalidate it. A door
-    that receives an already-stripped record therefore cannot verify it, which is
-    why D8 is a real diff and not a style preference.
-    """
-    out: dict[str, Any] = {}
-    for key, value in record.items():
-        if key == "schema":
-            # They call the discriminator `type`; same value, same meaning.
-            out["type"] = value
-        elif key == "card_id":
-            # CONTRACT DIFF D9: agent-phone requires card_id to be a 64-hex card
-            # HASH, while the contract keeps card_id as the id (dna_...) and carries
-            # the hash in card_hash. Send the hash in their slot and keep the real
-            # id out of their loader rather than passing a value that fails its
-            # grammar. When they accept card_id+card_hash, drop this branch.
-            continue
-        elif key == "card_hash":
-            out["card_id"] = value
-        else:
-            out[key] = value
-    return out
-
-
 def build_router(
     tenant: str,
     *,
@@ -301,8 +269,11 @@ def build_router(
     records = json.loads(text)
     if not isinstance(records, list):
         raise PipelineUnavailable(f"{path} must hold an array of binding records")
+    # Verified on, and handed over as, the SAME bytes. Any adaptation (renaming a
+    # field, dropping the discriminator) changes the canonical body, so the record
+    # a door verifies must be the record that was signed. agent-phone c05de82
+    # accepts the contract's `schema` and the card id, so there is nothing to map.
     _verify_binding_signatures(phone, records)
-    records = [_for_agent_phone(r) if isinstance(r, dict) else r for r in records]
 
     pipe = pipeline if pipeline is not None else CardVoicePipeline(tenant=tenant)
     return phone.InboundRouter(
