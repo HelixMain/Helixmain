@@ -23,7 +23,7 @@ only**, never secret values.
 | 3 | Agent-phone | Yes | Python package `agent_phone`; Nostr signalling primitives + identity, `DID_MAPPING.md`. No MCP/API server found locally | No UI |
 | 4 | Agent-Voice | Yes | Python service, loopback `:8011` (proven on Contabo). Env names: `AGENT_VOICE_RELAYS`, `AGENT_VOICE_SECKEY`, `AGENT_VOICE_CARD`, `AGENT_VOICE_HTTP_BRIDGE` (`loopback\|off`), `AGENT_VOICE_HTTP_PORT`, plus `NIPAE_NSEC`/`NIPAE_OWNER`/`NIPAE_RELAYS` via the minipae client | Non-dashboard frontend — `caller/` tap-to-call page |
 | 5 | Card-Protocol | Yes | CARD spec + schema + conformance vectors (`schema/`, `conformance/`, `implementations/`). Contract, not a running service | No UI |
-| 6 | Helix-agent | Yes | Python agent (`agent.py`). Env names: `HELIX_CARD_ID`, `HELIX_MEMORY_NAMESPACE`, `HELIX_MEMORY_RELAYS`, `HELIX_NPUB`, `HELIX_PUBKEY_HEX`, `HELIX_RELAY_WS`, `NIPAE_NAMESPACE`, `NIPAE_NSEC`, `NIPAE_OWNER`, `NIPAE_RELAYS` | No UI |
+| 6 | Helix-agent | Yes | Python agent (`agent.py`, commit `9afd78b`; contract: its `docs/runtime-contract.md`). Primary env: `HELIX_NSEC_HEX`, `HELIX_PUBKEY_HEX`, `HELIX_CARD_ID` (bare id), `HELIX_MEMORY_RELAYS`, `HELIX_RELAY_WS` (DM relay). Wired fallbacks: `NIPAE_NSEC`, `NIPAE_OWNER` (pubkey fallback only), `NIPAE_RELAYS` (memory relays only, fallback for `HELIX_MEMORY_RELAYS`). `HELIX_NPUB` derived. Does **not** read `NIPAE_NAMESPACE` or any model env — see Helix-agent notes below | No UI |
 | 7 | Mesh-Voice | Yes | Python service (`mesh_voice.py`, `run-service.sh`), loopback `:10001` (proven on Contabo); QR/contact-manifest flow. Env names: `MESH_VOICE_BIND`, `MESH_VOICE_PORT`, `MESH_VOICE_LAYER2`, `MESH_VOICE_BOT` | No dashboard (QR caller flow is part of the mesh call, not a dashboard) |
 | 8 | Minipae | Yes | Python memory substrate (NIP-AE engrams); namespaces `mem/card/<card_id>/*`. Library/daemon adapters (`daemon_adapter.py`, `memory/`). Interface names: `NIPAE_NSEC`, `NIPAE_OWNER`, `NIPAE_RELAYS` (comma-separated, wins over singular forms) | No UI |
 | 9 | SID | Yes | Identity contract: schema + TS/Python verifiers (`verifySid` in `implementations/typescript/src/sid.ts`, `verify_sid` in `implementations/python/sid.py`); `sid_id` format `^sid_[a-z0-9][a-z0-9-]*$`, max 96 chars. Function-level only — no verifier CLI | No UI |
@@ -39,6 +39,35 @@ Frontend summary (checked 2026-12-14): exactly **2 true dashboards**
 (OMO `dashboard/`, sid-saas), **2 non-dashboard frontends** (Agent-Mesh
 calling app, agent-voice `caller/` page), everything else has no UI.
 `openbot` has its own product frontend as the connection layer.
+
+### Helix-agent contract notes (routed via Bino, verified 2026-12-14)
+
+Helix-agent (`9afd78b`, 45 tests OK per Bino) wires OMO's names as
+fallbacks, with three mismatches provisioning must respect:
+
+- **(a) Namespace = bare card id — PROVISIONING DECISION for Bino:**
+  helix-agent does not read `NIPAE_NAMESPACE`. It resolves
+  `mem/card/<card_id>` from a bare card id: `HELIX_CARD_ID` > card
+  `card_id`/`id` > card identity > `helix-agent`. OMO provisioning
+  must emit the bare id in `HELIX_CARD_ID`, not a `mem/card/...`
+  slug, or Bino confirms the exact emitted shape (a full
+  `mem/card/<id>` value under any name is inert there today).
+- **(b) Owner vs agent pubkey — PROVISIONING DECISION for Bino:**
+  `NIPAE_OWNER` is wired only as the agent-pubkey fallback when
+  `HELIX_PUBKEY_HEX` is unset. That fallback is correct only if
+  OMO's owner **is** the agent identity; if owner is a distinct
+  business owner, provisioning must set `HELIX_PUBKEY_HEX` (agent)
+  separately and must not rely on `NIPAE_OWNER` for identity.
+- **(c) Relays split:** `NIPAE_RELAYS` = minipae memory relays only
+  (fallback for `HELIX_MEMORY_RELAYS`). The Nostr DM relay is
+  `HELIX_RELAY_WS` — different name, different purpose.
+- **(d) No model env yet:** helix-agent reads no model/provider env;
+  OmniRouter base URL, key file and model id are code constants
+  (next tranche, not a provisioning knob today).
+
+Aliases now wired on the helix-agent side: `NIPAE_NSEC` /
+`NIPAE_OWNER` / `NIPAE_RELAYS` as fallbacks, `HELIX_RELAY_WS`, and
+derived `HELIX_NPUB`. No helix-agent code was changed for this doc.
 
 ## OMO dashboard: build + how OpenBot connects to it
 
