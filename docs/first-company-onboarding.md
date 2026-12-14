@@ -1,5 +1,15 @@
 # First-company onboarding — one-command sequence (ready to run)
 
+> **Host note (2026-12-14):** the first real company now exists on Contabo as
+> `helix-admin` under **`/opt/helixmain/companies/`**, not `/etc/helix/companies`.
+> The scripts default to `/etc/helix/companies`, so every run against the live
+> host must export `HELIX_COMPANIES=/opt/helixmain/companies` (and
+> `HELIX_STATE_ROOT` alongside it). Never rotate or overwrite
+> `helix-admin`'s `seckey`, `api-keys.json` or `account.json`.
+> Its passkeys are bound to `dashboard.iadooh.duckdns.org` (helix-api drop-in
+> `HELIX_RP_ID`/`HELIX_RP_ORIGIN`); moving the dashboard host means
+> re-enrollment.
+
 Status: **ready, not yet run for a real company.** Everything below is
 exercised already (provider registry, provisioning, loopback bridge) with a
 throwaway company on Contabo; it has never been run for a real one.

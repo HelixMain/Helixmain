@@ -36,6 +36,23 @@ Caddy on this host serves `dashboard.iadooh.duckdns.org` → 3102,
 OpenBot itself stays off Caddy and off 80/443. That was true before this
 work and is unchanged; keep it that way.
 
+## First real company (2026-12-14, created by Bino)
+
+`helix-admin` exists at `/opt/helixmain/companies/helix-admin` with its own
+`seckey`, `api-keys.json`, `account.json` and a 24h enroll token; it is
+designated admin through `make-admin.py`. Not created or touched by this
+slice. Two consequences:
+
+- The provisioning scripts default to `/etc/helix/companies`, which on this
+  host does not exist. Any run must set
+  `HELIX_COMPANIES=/opt/helixmain/companies`. Recorded in the onboarding
+  runbook; a defaults change would affect other hosts, so it is a Bino call.
+- Passkeys are bound to `HELIX_RP_ID=dashboard.iadooh.duckdns.org` via a
+  helix-api drop-in. If the Eco dashboard ever moves host, users re-enroll.
+- Still no LLM credential on the host: no `provider-registry.json`, no
+  `LLM_API_KEY`/`OPENROUTER_API_KEY` in any unit env. That remains the one
+  blocker for a prompt turn.
+
 ## Provider registry seed (config only, no secrets)
 
 `agent-os/contracts/provider-registry.eco-seed.json` is the tenant overlay
