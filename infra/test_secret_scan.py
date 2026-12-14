@@ -52,7 +52,10 @@ class SecretScanTests(unittest.TestCase):
         return run_scanner(self.root)
 
     def test_a_live_looking_key_is_blocking(self):
-        self.write("src/config.ts", 'const key = "sk-proj-AbCdEf0123456789AbCdEf0123";\n')
+        # Assembled, never written as one literal: a scan that finds its own test
+        # fixtures is a scan nobody can leave on in CI.
+        fake = "-".join(["sk", "proj", "AbCdEf0123456789AbCdEf0123"])
+        self.write("src/config.ts", f'const key = "{fake}";\n')
         res = self.scan()
         self.assertEqual(res["blocking"], 1)
         finding = res["findings"][0]
@@ -61,8 +64,10 @@ class SecretScanTests(unittest.TestCase):
         self.assertNotIn("AbCdEf0123456789AbCdEf0123", json.dumps(res))
 
     def test_github_token_and_private_key_header_are_found(self):
-        self.write("scripts/push.sh", "TOKEN=ghp_0123456789abcdefghijABCDEFGHIJ\n")
-        self.write("certs/leak.pem", "-----BEGIN RSA PRIVATE KEY-----\nMIIE...\n")
+        token = "_".join(["ghp", "0123456789abcdefghijABCDEFGHIJ"])
+        pem = "-" * 5 + "BEGIN RSA PRIVATE KEY" + "-" * 5
+        self.write("scripts/push.sh", f"TOKEN={token}\n")
+        self.write("certs/leak.pem", f"{pem}\nMIIE...\n")
         res = self.scan()
         kinds = {f["kind"] for f in res["findings"]}
         self.assertIn("github_token", kinds)
@@ -80,7 +85,8 @@ class SecretScanTests(unittest.TestCase):
         self.assertTrue(any(f["kind"].endswith("_pattern") for f in res["findings"]))
 
     def test_nostr_secret_is_found(self):
-        self.write("infra/env.sample", "NIPAE_NSEC=nsec1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n")
+        secret = "nsec1" + "q" * 58
+        self.write("infra/env.sample", f"NIPAE_NSEC={secret}\n")
         res = self.scan()
         self.assertTrue(any(f["kind"] == "nostr_secret" for f in res["findings"]))
 
