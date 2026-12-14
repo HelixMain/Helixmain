@@ -139,6 +139,81 @@ were copied from it.
   Account: signed out. Server: unconfigured.` Host record appended to
   `/opt/helixmain/STATUS.md`.
 
+### Licence: PolyForm Noncommercial 1.0.0 (legal block, not technical)
+
+Read from the clone itself, not from a summary: `/opt/helixmain/repos/openbot/LICENSE`
+at commit `865fa236` starts `# PolyForm Noncommercial License 1.0.0`
+(`polyformproject.org/licenses/noncommercial/1.0.0`). Upstream is
+`nightly-labs/openbot`; the HelixMain clone is a fork of it.
+
+Why this blocks more than publishing:
+
+- PolyForm Noncommercial allows use **only** for a noncommercial purpose.
+  A commercial purpose includes any use with an anticipated commercial
+  application, so hosting this connection layer for HelixMain's paid
+  business-DNA product, or for a customer's agents, is outside the grant.
+- OpenBot Eco is itself a competing agent-coordination service. Competing
+  use is the usual express carve-out in these terms, and the "Changes and
+  New Works" / "Distribution" grants do not create a right to run a
+  competing hosted service.
+- Forking, modifying and re-hosting are separate grants from running the
+  software; each needs to be checked against the written permission, not
+  assumed from the presence of the source on GitHub.
+
+Current standing: loopback-only private evaluation on Contabo is what we
+have. It is **not** clearance to expose the instance, to serve a customer
+or to ship it inside the product. Written commercial/fork/hosting rights
+from the upstream licensor are required first, and that is a user/legal
+decision, recorded as blocked item 7 below. Do not treat a successful
+bring-up as permission.
+
+### ACP provider integration (present in the fork, verified from source)
+
+Bino's earlier "settings only, no ACP found" note is corrected: the fork
+at `865fa236` ships a complete ACP client path, and `provider = acp` is a
+first-class provider, not a setting toggle.
+
+How an ACP v1 stdio agent is registered and spawned:
+
+| Piece | Where | Meaning |
+| --- | --- | --- |
+| Provider id | `acp` | Model id names the agent: `<agentId>/<model>`, or `<agentId>/default` when the agent lists no models. No `_` in the agent id |
+| Saved agent record | `src/main/custom-agent-store.ts` → `custom-agents.json` | Fields `id`, `name`, `command`, `args`, `envNames`, usage prompt. Env **names** are plain text; env **values** are one `safeStorage` ciphertext |
+| Command validation | `src/backend/acp-agent-command.ts` | Accepted forms: absolute path, `~/…` home path, or a bare name looked up on the login-shell `PATH`. Newlines refused, args length-checked |
+| Spawn / sessions | `src/backend/custom-acp-agents-client.ts` | One `AcpAgentClient` per agent **and** working folder, started on the thread's first need; session id prefix `<agentId>:<folderTag>:` (12 hex of the folder SHA-256) |
+| Add / check | `src/backend/acp-agent-check.ts`, `src/backend/acp-agent-scan.ts` | Check starts the program in a temp folder, sends `initialize`, then one `session/new` with no MCP servers to read model names. Scan only looks names up on `PATH` and never starts a file |
+| Registry | `src/backend/acp-registry-install.ts` | Preset registry install sends `initialize` only; records are separate from saved custom agents |
+| IPC / protocol surface | `customAgents` group (`list`/`add`/`replace`/`remove`/`check`/`usage`), `custom-agents-v1`, `acp-registry-v1` | Local only: the host hides `acp` agents, models, status and sign-in state from peers before protocol 5 |
+
+So the exact registration route for a HelixMain agent is: Settings → Agents
+→ add a custom agent (or the `customAgents.add` IPC) with the interpreter as
+`command`, the adapter path as `args`, and the identity env **names** only;
+the values are sealed on the host. Nothing in the fork's ACP path needs a
+code change to accept `helix-agent`.
+
+Helix-agent side, read from its own checkout on the host (`ba9f7d0`, the
+commit the blueprint names):
+
+- Spawn: `<venv-python> /absolute/path/to/helix-agent/acp_adapter.py`.
+  Transport is stdio, newline-delimited JSON-RPC 2.0, ACP `protocolVersion: 1`
+  implemented directly against the spec (no Python SDK needed). Put the
+  script's directory on `sys.path`; run from the repo root.
+- Contract env names the spawner must emit before launch: `HELIX_NSEC_HEX`
+  or `NIPAE_NSEC`, `HELIX_PUBKEY_HEX` or `NIPAE_OWNER`, `HELIX_CARD`
+  and/or `HELIX_CARD_ID` (bare card id), plus writable `HELIX_LOG_PATH`
+  and `HELIX_DEDUP_PATH`.
+- Advertises `loadSession: false`, no `fs/*`, no `terminal/*`, no image or
+  embedded-context content, `authMethods: []`. Unsupported methods return
+  JSON-RPC `-32601`. A `session/prompt` writes through the existing OMO card
+  namespace `mem/card/<card_id>/conversations/<agent_pubkey>`.
+- OmniRouter base URL, key file and model are still code constants in
+  `agent.py`; there is no model env override yet.
+
+Not yet done, and not claimed: the agent is **not** registered on the
+Contabo instance. That instance is signed out (blocked item 4), so the
+Settings/`customAgents` path cannot be driven yet. Registration is a
+5-minute UI step once sign-in exists.
+
 ## Still blocked on the user (not faked, not guessed)
 
 1. **First real company name** — no real company has been named, so no
@@ -161,3 +236,9 @@ were copied from it.
 6. **TLS/domain decision** — required before any public exposure of the
    Contabo instance. Until then it stays loopback-only; the container
    setup page (binds `0.0.0.0` in code) must not be enabled on the host.
+7. **OpenBot licence (legal, user decision)** — upstream
+   `nightly-labs/openbot` is PolyForm Noncommercial 1.0.0, and OpenBot Eco
+   is a competing coordination service. Written commercial / fork /
+   hosting permission from the licensor is needed before any commercial or
+   customer use. Loopback evaluation only until then. This is the one item
+   no amount of engineering work can clear.
