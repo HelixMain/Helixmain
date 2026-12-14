@@ -6,11 +6,11 @@ evidence because the probe actually ran against the built server: two companies
 created through `/auth/signup/*` with a virtual passkey, then company A's
 credential aimed at company B's id on every route that takes one.
 
-Router: 122 routes (source of truth: `dna-foundry/api/src/index.ts`).
+Router: 124 routes (source of truth: `dna-foundry/api/src/index.ts`).
 
 | Gate | Routes | Who satisfies it |
 | --- | --- | --- |
-| `requireAuth` | 96 | a company API key, an owner passkey session, or an operator key |
+| `requireAuth` | 98 | a company API key, an owner passkey session, or an operator key |
 | `requireAuth` + `requireOwner` | 4 | the above plus owner level (owner key or owner session) |
 | `requireAuth` + `requireAdmin` | 3 | an owner PASSKEY session on an allowlisted admin account |
 | none (public, by design) | 19 | anyone; each one is listed with its reason below |
@@ -117,7 +117,7 @@ this list, so the allowlist has to be a deliberate edit rather than drift.
 
 ## Remaining routes (no company in the request)
 
-66 authenticated routes take no company identifier: the tenant is the
+68 authenticated routes take no company identifier: the tenant is the
 presented credential itself, so there is nothing for a caller to point at another
 tenant. They are listed for completeness, grouped by family:
 
@@ -128,6 +128,7 @@ tenant. They are listed for completeness, grouped by family:
 | `/cards` | 6 |
 | `/voices` | 5 |
 | `/playground` | 4 |
+| `/companies` | 3 |
 | `/intel` | 3 |
 | `/analytics` | 3 |
 | `/settings` | 2 |
@@ -138,7 +139,6 @@ tenant. They are listed for completeness, grouped by family:
 | `/billing` | 2 |
 | `/admin` | 2 |
 | `/extract` | 1 |
-| `/companies` | 1 |
 | `/compile` | 1 |
 | `/greeting` | 1 |
 | `/build-status` | 1 |

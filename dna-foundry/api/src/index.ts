@@ -34,6 +34,13 @@ import {
 } from "./services/sonicBranding";
 import { aiGateway } from "./services/aiGateway";
 import { loadChangelog, verifyChain, changelogToMarkdown, appendChange, diffCards } from "./services/changelog";
+import {
+  captureRevision,
+  listRevisions,
+  listRevertReceipts,
+  revertToRevision,
+  verifyReceipt,
+} from "./services/revisions";
 import { scoreCard } from "./services/cardHealth";
 import {
   generateCampaignPRD,
@@ -557,7 +564,10 @@ async function requireAuth(req: FastifyRequest, reply: FastifyReply): Promise<vo
   // analytics until the first extraction ran. Provisioned is a strict superset,
   // so nothing that was protected before is unprotected now.
   for (const named of namedCompanyIds(req)) {
-    if (!allowed.has(named) && isProvisionedCompany(named)) {
+    // Known company = has credentials (provisioned) OR has a card (onboarded, e.g.
+    // a card placed by onboarding tooling before keys). Either way it is a tenant,
+    // and naming it from another tenant's credential is refused.
+    if (!allowed.has(named) && (isProvisionedCompany(named) || isOnboardedCompany(named))) {
       await reply.code(403).send({ ok: false, error: "key does not belong to that company" });
       return;
     }
@@ -940,6 +950,13 @@ app.post("/extract", { preHandler: requireAuth }, async (req, reply) => {
       }
       await snapshotCompanyCard(target, path.join(companyDir, "card.json"));
       await fs.writeFile(path.join(companyDir, "card.json"), JSON.stringify(card, null, 2));
+      // History first, agents second: a revision is the state an owner can
+      // actually return to, and it must exist before anything reads the card.
+      try {
+        captureRevision(HELIX_COMPANIES, target, { author: "extractor", reason: "extraction" });
+      } catch (e) {
+        req.log.warn({ err: e, company: target }, "revision capture after extract failed");
+      }
     } catch (e) {
       if (usageEntry) await refundCredits(usageEntry.id).catch(() => {});
       const msg = e instanceof Error ? e.message : String(e);
@@ -1108,6 +1125,15 @@ async function applyCardPatch(
     );
   } catch {
     /* a changelog failure must not lose the edit */
+  }
+
+  try {
+    captureRevision(HELIX_COMPANIES, companyId, {
+      author: body.author ?? "owner",
+      reason: body.summary ?? "card edit",
+    });
+  } catch {
+    /* the edit is saved; a revision failure is reported by the revisions route */
   }
 
   return { ok: true, card, fieldsChanged };
@@ -1621,6 +1647,67 @@ app.get("/agent/config/:companyId", { preHandler: requireAuth }, async (req, rep
 // ---------------------------------------------------------------------------
 
 // GET /changelog/:companyId — full changelog JSON
+// ── Company change history: revisions + revert ──────────────────────────────
+// The changelog says WHICH fields moved; a revision is the card itself, hash
+// verified with the compiler's own functions, so an owner can go back to a state
+// that provably existed. Revert appends and leaves a sealed receipt.
+
+app.get("/companies/:id/revisions", { preHandler: requireAuth }, async (req, reply) => {
+  const { id } = req.params as { id: string };
+  const revisions = listRevisions(HELIX_COMPANIES, id);
+  return reply.code(200).send({
+    ok: true,
+    companyId: id,
+    head: revisions[revisions.length - 1] ?? null,
+    revisions,
+  });
+});
+
+// Snapshot the card as it stands, so "before I try this" is one click.
+app.post(
+  "/companies/:id/revisions",
+  { preHandler: [requireAuth, requireOwner] },
+  async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const body = (req.body ?? {}) as { reason?: string; author?: string };
+    let meta;
+    try {
+      meta = captureRevision(HELIX_COMPANIES, id, {
+        author: body.author ?? "owner",
+        reason: body.reason ?? "manual snapshot",
+      });
+    } catch (e) {
+      return reply.code(500).send({ ok: false, error: e instanceof Error ? e.message : String(e) });
+    }
+    if (!meta) return reply.code(404).send({ ok: false, error: "card not found" });
+    return reply.code(201).send({ ok: true, revision: meta });
+  },
+);
+
+app.post(
+  "/companies/:id/revert/:revisionId",
+  { preHandler: [requireAuth, requireOwner] },
+  async (req, reply) => {
+    const { id, revisionId } = req.params as { id: string; revisionId: string };
+    const body = (req.body ?? {}) as { reason?: string; author?: string };
+    const out = await revertToRevision(HELIX_COMPANIES, id, revisionId, {
+      author: body.author ?? "owner",
+      reason: body.reason,
+    });
+    if (!out.ok) return reply.code(out.code).send({ ok: false, error: out.error });
+    return reply.code(200).send({ ok: true, revision: out.revision, receipt: out.receipt });
+  },
+);
+
+app.get("/companies/:id/receipts", { preHandler: requireAuth }, async (req, reply) => {
+  const { id } = req.params as { id: string };
+  const receipts = listRevertReceipts(HELIX_COMPANIES, id).map((r) => ({
+    ...r,
+    verified: verifyReceipt(r),
+  }));
+  return reply.code(200).send({ ok: true, companyId: id, receipts });
+});
+
 app.get("/changelog/:companyId", { preHandler: requireAuth }, async (req, reply) => {
   const { companyId } = req.params as { companyId: string };
   const changelogPath = path.join(HELIX_COMPANIES, companyId, "changelog.json");
