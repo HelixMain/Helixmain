@@ -2,7 +2,11 @@
 
 Headless Chromium acts as the caller with a fake microphone fed from a real
 WAV, so the whole chain runs: browser mic -> WebRTC -> agent-voice endpoint ->
-Whisper STT -> card-grounded LLM -> Piper TTS -> WebRTC -> browser.
+Whisper STT -> bundle-grounded LLM -> Piper TTS -> WebRTC -> browser.
+
+The company must have a PROMOTED public bundle (POST /companies/<slug>/bundle/
+promote with the owner key and `approve: true`), because /call/<slug> renders
+only the public projection and answers 503 for a company without one.
 
 The assertion that matters is the orb's class. It only reaches 'orb speaking'
 when a live AnalyserNode sees real energy on the *remote* stream — i.e. audio

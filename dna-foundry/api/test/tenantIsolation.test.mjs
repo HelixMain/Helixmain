@@ -157,7 +157,11 @@ test("every company-named route refuses a foreign company from a company key", a
     const id = `${r.method} ${r.path}`;
     results.push({ id, status: res.status });
     if (PUBLIC_ROUTES.has(id)) {
-      assert.ok(res.status < 500, `${id} is public but errored ${res.status}`);
+      // The call page answers 503 for a company with nothing promoted: that is
+      // "the line is not available", not an error, and it is the behaviour the
+      // bundle slice introduced (no bundle => no page). Any other 5xx is a bug.
+      const unavailable = id === "GET /call/:companyId" && res.status === 503;
+      assert.ok(res.status < 500 || unavailable, `${id} is public but errored ${res.status}`);
       continue;
     }
     assert.equal(res.status, 403, `${id} must refuse a foreign company, got ${res.status}`);
@@ -264,10 +268,14 @@ test("public routes are reachable without credentials and expose no tenant data"
   assert.deepEqual(Object.keys(health.json).sort(), ["ok", "service"]);
 
   const page = await c.req("GET", `/call/${A.slug}`);
-  assert.ok([200, 404].includes(page.status), `call page: ${page.status}`);
-  if (page.status === 200) {
-    const html = String(page.json);
-    assert.ok(!html.includes(aKey), "a key must never appear in a public page");
+  // 503 is the honest answer for a company with no promoted public bundle; this
+  // test's card is a bare seed, so that is what it gets.
+  assert.ok([200, 404, 503].includes(page.status), `call page: ${page.status}`);
+  const html = String(page.json ?? "");
+  assert.ok(!html.includes(aKey), "a key must never appear in a public page");
+  if (page.status === 503) {
+    assert.match(html, /not available/i, "the refusal is a page a customer can read");
+    assert.ok(!html.includes(B.slug), "one tenant's slug must not appear on another's page");
   }
 });
 

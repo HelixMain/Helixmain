@@ -8,7 +8,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync, existsSync } from "node:fs";
+import { readFileSync, readdirSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { createRequire } from "node:module";
 import { startApi, client, API_DIR } from "./helpers/apiHarness.mjs";
@@ -318,7 +318,7 @@ test("the promotion is in the changelog, not just in a side file", async () => {
   assert.ok(promotions.every((e) => e.fieldsChanged.includes("public_bundle")));
 });
 
-test("the call page is spend-capped per session", async () => {
+test("the call page is spend-capped per caller, not per session", async () => {
   // The cap is read from the SERVER's env, so this test gets its own instance with
   // a deliberately tiny cap. The gateway is unavailable here (no key), which is
   // the harsher case: the fallback cost still has to trip the cap.
@@ -358,12 +358,18 @@ test("the call page is spend-capped per session", async () => {
     assert.equal(second.json.cap_usd, 0.001);
     assert.ok(second.json.spent_usd >= 0.001);
 
-    // A fresh session starts with a fresh allowance; the cap is per session.
+    // A NEW session must NOT buy a fresh allowance: minting a session is free, so
+    // per-session accounting was one reconnect away from no cap at all.
     const other = await c.req("POST", `/call-session/${slug}`);
-    const fresh = await c.req("POST", `/call-message/${slug}`, {
-      body: { sessionId: other.json.sessionId, message: "hello again" },
-    });
-    assert.equal(fresh.status, 200);
+    assert.equal(other.status, 429, "reconnecting must not mint a fresh budget");
+    assert.equal(other.json.error, "call_session_cap_reached");
+
+    // The allowance is on disk, not in the process.
+    const budgetFiles = readdirSync(join(capped.companies, slug, "call-budget"));
+    assert.equal(budgetFiles.length, 1);
+    const budget = JSON.parse(readFileSync(join(capped.companies, slug, "call-budget", budgetFiles[0]), "utf8"));
+    assert.ok(budget.spentUsd >= 0.001, `budget on disk: ${budget.spentUsd}`);
+    assert.equal(budget.turns, 1);
   } finally {
     await capped.stop();
   }

@@ -77,9 +77,9 @@ the public-bundle slice, see [public-bundle.md](public-bundle.md):
 
 | Route | Now |
 | --- | --- |
-| `POST /call-message/:companyId` | prompt built only from the promoted, signature-verified public bundle; `503` when none is promoted; per-session spend cap | 
-| `POST /call-session/:companyId` | session carries a spend allowance (`HELIX_CALL_SPEND_CAP_USD`, default `0.10`) | 
-| `GET /call/:companyId` | still public; still reads branding, which comes from the card — the projection for this page is the next step, not a leak of policy or margins |
+| `POST /call-message/:companyId` | prompt built only from the promoted, signature-verified public bundle; `503` when none is promoted; durable per-caller spend cap | 
+| `POST /call-session/:companyId` | refuses at mint time when the durable caller allowance is spent (`HELIX_CALL_SPEND_CAP_USD`, default `0.10`) | 
+| `GET /call/:companyId` | public and stays public; now renders ONLY the promoted public bundle, and answers `503` with a plain "line not available" page when nothing is promoted or verification fails |
 | `POST /contact/:companyId` | 5 submissions per IP per hour | 
 
 The inline prompt builder that read `card.json` was deleted, not deprecated.

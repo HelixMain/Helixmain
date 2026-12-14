@@ -35,6 +35,16 @@ import {
 import { aiGateway } from "./services/aiGateway";
 import { loadChangelog, verifyChain, changelogToMarkdown, appendChange, diffCards } from "./services/changelog";
 import {
+  callerKey,
+  chargeBudget,
+  countSession,
+  newCallSessionId,
+  pruneCallSessions,
+  readBudget,
+  readCallSession,
+  writeCallSession,
+} from "./services/callSessions";
+import {
   bundleStatus,
   demoteBundle,
   groundedPrompt,
@@ -4473,11 +4483,15 @@ function buildCallPageHtml(opts: {
   voice: { enabled: boolean; npub: string; relays: string[] };
   /** Same-origin path that mints ephemeral TURN credentials. */
   turnCredsUrl: string;
-  /** Card details, so the page shows WHAT the business is, not just an orb. */
-  card?: { hours?: string; phone?: string; offerings?: string[]; accent?: string };
+  /**
+   * Public-facing details, taken from the promoted PUBLIC BUNDLE's sections.
+   * It is deliberately not called `card`: this page is readable by strangers, so
+   * the only thing it may render is what the projection whitelisted.
+   */
+  details?: { hours?: string; phone?: string; offerings?: string[]; accent?: string };
 }): string {
   const { companyId, companyName, tagline, agentName, voice, turnCredsUrl } = opts;
-  const card = opts.card ?? {};
+  const card = opts.details ?? {};
   const offers = (card.offerings ?? []).filter(Boolean).slice(0, 8);
   const hours = card.hours ?? "";
   const phone = card.phone ?? "";
@@ -5625,11 +5639,33 @@ window.sendMessage = async function () {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ message: text, companyId: COMPANY_ID })
     });
+    // 503 = the business has no verified public projection right now (or the page
+    // is stale). 429 = this caller reached the line's limit. Neither is a stack
+    // trace to a customer: both end the conversation politely and stop the input.
+    if (r.status === 503 || r.status === 429) {
+      const data = await r.json().catch(function () { return {}; });
+      var why = r.status === 429
+        ? 'This conversation has reached its limit. Please call or send us a message.'
+        : 'This line is not available right now. Please try again later.';
+      log(why, 'system');
+      if (window.endTextAssistant) window.endTextAssistant(why);
+      return;
+    }
     const data = r.ok ? await r.json() : {};
     log(data.reply || data.text || data.message || 'I could not answer that just now.', 'agent');
   } catch (e) {
     log('I lost connection for a moment. Please try again.', 'agent');
   }
+};
+
+/** Close the text assistant for good: the line is gone, so the box goes too. */
+window.endTextAssistant = function (why) {
+  var area = document.getElementById('inputArea');
+  var box2 = document.getElementById('msgInput');
+  var status = document.getElementById('statusText');
+  if (box2) { box2.value = ''; box2.disabled = true; box2.placeholder = 'This line is closed'; }
+  if (status) { status.textContent = why || 'This line is not available right now.'; status.className = 'status-text active'; }
+  if (area) area.classList.remove('visible');
 };
 
 // ---- Boot ----
@@ -5694,6 +5730,42 @@ window.addEventListener('beforeunload', function () {
 </html>`;
 }
 
+/**
+ * The page a stranger sees when the business has no usable public projection.
+ *
+ * Deliberately plain: no branding, no orb, no assistant input. Rendering the
+ * normal page here would mean rendering the card, which is the thing this page
+ * stopped doing. The tone matches a disconnected line, not an error.
+ */
+function buildUnavailablePageHtml(companyId: string, reason: string): string {
+  const esc = (v: string) => String(v).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c] as string));
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>This line is not available</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin:0; min-height:100vh; display:grid; place-items:center; background:#0b0d12;
+         color:#e8eaf0; font:16px/1.6 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; padding:24px; }
+  main { max-width:32rem; text-align:center; }
+  h1 { font-size:1.35rem; margin:0 0 .75rem; font-weight:600; }
+  p { margin:0 0 .75rem; color:#a7adbd; }
+  .dot { width:10px; height:10px; border-radius:50%; background:#8b8f9e; display:inline-block; margin-right:.5rem; }
+</style>
+</head>
+<body>
+<main>
+  <h1><span class="dot"></span>This line is not available right now</h1>
+  <p>The business has not published its public information yet, or has just changed it.</p>
+  <p>Please try again later, or reach the business through its usual phone number or website.</p>
+</main>
+</body>
+</html>`;
+}
+
 // GET /call/:companyId — public animated voice agent call page (NO auth)
 app.get("/call/:companyId", async (req, reply) => {
   const { companyId } = req.params as { companyId: string };
@@ -5703,42 +5775,39 @@ app.get("/call/:companyId", async (req, reply) => {
     return reply.code(400).send("invalid companyId");
   }
 
-  let companyName = "Helix Agent";
-  let tagline = "Talk to our AI voice agent";
+  // ── Everything this page shows comes from the promoted PUBLIC BUNDLE.
+  //    It used to read card.json (and then a cards/ directory scan), which put the
+  //    private layer one template change away from a public page. There is no card
+  //    fallback here any more: no bundle means no page.
+  const bundle = readBundle(HELIX_COMPANIES, companyId);
+  const verdict = bundle ? verifyBundle(bundle) : { ok: false as const, reason: "no public bundle is promoted" };
+  if (!bundle || !verdict.ok) {
+    return reply
+      .code(503)
+      .header("Retry-After", "3600")
+      .header("Content-Type", "text/html; charset=utf-8")
+      .send(buildUnavailablePageHtml(companyId, verdict.reason ?? "unverified bundle"));
+  }
 
-  // Try to load card for company branding — also scan data/cards/ by organizationId
-  // for directory companies that have no card.json in HELIX_COMPANIES
-  let cardPath = await findCard(companyId);
-  if (!cardPath) {
-    const files = await fs.readdir(CARDS).catch(() => [] as string[]);
-    for (const f of files) {
-      try {
-        const raw = JSON.parse(await fs.readFile(path.join(CARDS, f), "utf8"));
-        if (raw?.organizationId === companyId || raw?.organization_id === companyId) {
-          cardPath = path.join(CARDS, f);
-          break;
-        }
-      } catch { /* skip malformed */ }
-    }
-  }
-  let cardDetails: { hours?: string; phone?: string; offerings?: string[]; accent?: string } = {};
-  if (cardPath) {
-    try {
-      const card = JSON.parse(await fs.readFile(cardPath, "utf8"));
-      companyName = card?.identity?.name ?? card?.name?.value ?? companyName;
-      tagline = card?.identity?.tagline ?? card?.tagline ?? tagline;
-      cardDetails = {
-        hours: card?.operations?.hours ?? "",
-        phone: card?.identity?.phone ?? "",
-        offerings: Array.isArray(card?.offerings)
-          ? card.offerings.map((o: { name?: string }) => o?.name).filter((n: unknown): n is string => typeof n === "string" && n.length > 0)
-          : [],
-        accent: card?.visual?.colors?.[0]?.hex ?? "",
-      };
-    } catch {
-      // fall through to defaults
-    }
-  }
+  // The whitelisted shape this page renders. Anything not named here cannot
+  // reach the template, which is the point of compiling a projection at all.
+  const sections = (bundle.sections ?? {}) as {
+    identity?: { name?: string; tagline?: string; phone?: string };
+    operations?: { hours?: string };
+    offerings?: Array<{ name?: string } | null>;
+  };
+  const companyName = sections.identity?.name || "Helix Agent";
+  const tagline = sections.identity?.tagline || "Talk to our AI voice agent";
+  const details = {
+    hours: sections.operations?.hours ?? "",
+    phone: sections.identity?.phone ?? "",
+    offerings: (sections.offerings ?? [])
+      .map((o: { name?: string } | null) => o?.name)
+      .filter((n: string | undefined): n is string => typeof n === "string" && n.length > 0),
+    // `visual` is private (avatar/media refs), so the accent has no public source
+    // yet. Empty means the page's own palette, not a leaked brand colour.
+    accent: "",
+  };
 
   // The business's voice endpoint is addressed by npub, not by slug. Only the
   // public half leaves the server, so the page can call the agent but cannot
@@ -5757,7 +5826,7 @@ app.get("/call/:companyId", async (req, reply) => {
     agentName: "Helix AI",
     voice,
     turnCredsUrl: process.env.HELIX_TURN_CREDS_PATH || "/turn-creds",
-    card: cardDetails,
+    details,
   });
 
   return reply
@@ -5766,18 +5835,12 @@ app.get("/call/:companyId", async (req, reply) => {
     .send(html);
 });
 
-// In-memory store for public call page sessions (not metered, keyed by sessionId)
 /**
- * Public call sessions. `spentUsd` is the company's money going into an anonymous
- * conversation, so it is tracked per session and capped: a stranger may ask, but
- * not at unlimited cost to the business.
+ * Ceiling per caller, per company. It was per session, which sounds the same and
+ * is not: a session is free to mint, so the cap was one reconnect away from zero.
+ * Now the allowance is a durable record keyed by a hash of the caller's address
+ * (services/callSessions.ts), so a new session continues the same budget.
  */
-const callSessionStore = new Map<
-  string,
-  { companyId: string; history: string[]; createdAt: number; spentUsd: number; turns: number }
->();
-
-/** Ceiling per call session. Env-tunable; the default is one coffee, not a budget. */
 function callSpendCapUsd(): number {
   const raw = Number(process.env.HELIX_CALL_SPEND_CAP_USD);
   return Number.isFinite(raw) && raw > 0 ? raw : 0.10;
@@ -5790,14 +5853,33 @@ app.post("/call-session/:companyId", async (req, reply) => {
   const { companyId } = req.params as { companyId: string };
   if (!companyId) return reply.code(400).send({ ok: false, error: "companyId required" });
 
-  const sessionId = `call-${companyId}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-  callSessionStore.set(sessionId, { companyId, history: [], createdAt: Date.now(), spentUsd: 0, turns: 0 });
-
-  // Prune sessions older than 2 hours to avoid unbounded growth
-  const cutoff = Date.now() - 2 * 60 * 60 * 1000;
-  for (const [id, s] of callSessionStore) {
-    if (s.createdAt < cutoff) callSessionStore.delete(id);
+  const key = callerKey(req);
+  const budget = countSession(HELIX_COMPANIES, companyId, key);
+  const cap = callSpendCapUsd();
+  if (budget.spentUsd >= cap) {
+    // Refuse at mint time too: handing out a session id that can never answer
+    // only makes the caller wait for the refusal.
+    return reply.code(429).send({
+      ok: false,
+      error: "call_session_cap_reached",
+      message: "This line has reached its limit for now. Please call or send a message.",
+      spent_usd: Number(budget.spentUsd.toFixed(4)),
+      cap_usd: cap,
+    });
   }
+
+  const sessionId = newCallSessionId(companyId);
+  const now = Date.now();
+  writeCallSession(HELIX_COMPANIES, {
+    sessionId,
+    companyId,
+    history: [],
+    createdAt: now,
+    updatedAt: now,
+    spentUsd: 0,
+    turns: 0,
+  });
+  pruneCallSessions(HELIX_COMPANIES, companyId);
 
   return reply.code(200).send({ ok: true, sessionId });
 });
@@ -5815,19 +5897,21 @@ app.post("/call-message/:companyId", async (req, reply) => {
   if (String(body.message).length > 1000)
     return reply.code(400).send({ ok: false, error: "message too long (1000 chars max)" });
 
+  const key = callerKey(req);
   const sessionId = body.sessionId;
-  const session = sessionId ? callSessionStore.get(sessionId) : undefined;
+  const session = sessionId ? readCallSession(HELIX_COMPANIES, companyId, sessionId) : undefined;
   const history = session?.history ?? [];
 
-  // Spend cap: checked BEFORE the provider call, so the cap cannot be exceeded by
-  // one expensive turn and a session cannot be farmed for free inference.
+  // Spend cap: checked BEFORE the provider call, on the DURABLE caller budget, so
+  // neither an expensive turn nor a reconnect can get past it.
   const cap = callSpendCapUsd();
-  if (session && session.spentUsd >= cap) {
+  const budget = readBudget(HELIX_COMPANIES, companyId, key);
+  if (budget.spentUsd >= cap) {
     return reply.code(429).send({
       ok: false,
       error: "call_session_cap_reached",
-      message: "This conversation has reached its limit. Please call or send a message.",
-      spent_usd: Number(session.spentUsd.toFixed(4)),
+      message: "This line has reached its limit for now. Please call or send a message.",
+      spent_usd: Number(budget.spentUsd.toFixed(4)),
       cap_usd: cap,
     });
   }
@@ -5860,13 +5944,17 @@ app.post("/call-message/:companyId", async (req, reply) => {
       operationType: "call_message",
     });
     const replyText = res.text.trim();
+    const spentRaw = Number(res.cost?.costUsd);
+    const costUsd = Number.isFinite(spentRaw) && spentRaw > 0 ? spentRaw : CALL_TURN_COST_FALLBACK_USD;
     if (session) {
       session.history.push(`user: ${body.message}`, `assistant: ${replyText}`);
       session.history = session.history.slice(-20);
       session.turns += 1;
-      const spent = Number(res.cost?.costUsd);
-      session.spentUsd += Number.isFinite(spent) && spent > 0 ? spent : CALL_TURN_COST_FALLBACK_USD;
+      session.spentUsd = Number((session.spentUsd + costUsd).toFixed(6));
+      session.updatedAt = Date.now();
+      writeCallSession(HELIX_COMPANIES, session);
     }
+    chargeBudget(HELIX_COMPANIES, companyId, key, costUsd);
     return reply.code(200).send({ ok: true, reply: replyText });
   } catch (e) {
     app.log.error({ err: e, companyId, provider: getSettings().provider ?? "built-in" }, "call-message aiGateway failed");
@@ -5874,8 +5962,11 @@ app.post("/call-message/:companyId", async (req, reply) => {
     // of view, so the cap counts it — otherwise a broken provider is a free loop.
     if (session) {
       session.turns += 1;
-      session.spentUsd += CALL_TURN_COST_FALLBACK_USD;
+      session.spentUsd = Number((session.spentUsd + CALL_TURN_COST_FALLBACK_USD).toFixed(6));
+      session.updatedAt = Date.now();
+      writeCallSession(HELIX_COMPANIES, session);
     }
+    chargeBudget(HELIX_COMPANIES, companyId, key, CALL_TURN_COST_FALLBACK_USD);
     return reply.code(200).send({ ok: true, reply: "I'm here to help! Could you please repeat that?" });
   }
 });

@@ -14,9 +14,16 @@ import { randomBytes } from "node:crypto";
 export const API_DIR = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 const ORIGIN_HOST = "127.0.0.1";
 
-/** Start the server; resolves once /health answers. */
+/**
+ * Start the server; resolves once /health answers.
+ *
+ * `HELIX_TEST_ROOT` reuses an existing root, so a test can kill the process and
+ * start a new one against the same durable state (that is how restart survival is
+ * proven rather than asserted).
+ */
 export async function startApi(extraEnv = {}) {
-  const root = mkdtempSync(join(tmpdir(), "helix-isolation-"));
+  const { HELIX_TEST_ROOT, ...env } = extraEnv;
+  const root = HELIX_TEST_ROOT ?? mkdtempSync(join(tmpdir(), "helix-isolation-"));
   const companies = join(root, "companies");
   mkdirSync(companies, { recursive: true });
   // Ephemeral port: pick a free one by binding then releasing.
@@ -62,7 +69,7 @@ export async function startApi(extraEnv = {}) {
       DEEPSEEK_API_KEY: "",
       OPENROUTER_API_KEY: "",
       NODE_ENV: "test",
-      ...extraEnv,
+      ...env,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });

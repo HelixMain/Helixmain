@@ -89,12 +89,37 @@ The private card is **not in scope** of that function: there is no parameter to
 pass it in. `POST /call-message/:companyId` now uses this gate; the old inline
 card-based prompt builder was deleted rather than deprecated.
 
+## The call page renders the bundle, not the card
+
+`GET /call/:companyId` used to read `card.json`, then fall back to scanning
+`data/cards/` by organization id. Both are gone: the page loads the promoted
+bundle, verifies it, and renders only the whitelisted sections (name, tagline,
+hours, phone, offering names).
+
+- No bundle, or a bundle that fails its hash/signature → **503** with a plain
+  "this line is not available" page. No branding, no assistant box, no card
+  fallback: an unverified projection has nothing to show.
+- The page script handles `503` and `429` from `/call-message` by closing the
+  conversation (`window.endTextAssistant`) with a sentence a customer can read,
+  instead of printing a raw error into the transcript.
+- `visual` is private, so the accent colour has no public source yet and the page
+  uses its own palette.
+
 ## Cost and abuse limits on the public door
 
-- **Per-session spend cap** (`HELIX_CALL_SPEND_CAP_USD`, default `0.10`), checked
-  before the provider call and charged from the gateway's real cost, with a
-  `0.002` fallback when a call cannot report one. Over the cap → `429
-  call_session_cap_reached`. A new session starts a new allowance.
+- **Per-caller spend cap** (`HELIX_CALL_SPEND_CAP_USD`, default `0.10`), checked
+  against the durable budget **before** the provider call and charged afterwards
+  from the gateway's real cost, with a `0.002` fallback when a call cannot report
+  one. Over the cap → `429 call_session_cap_reached`, at session mint time and at
+  message time.
+- **Durability** (`services/callSessions.ts`): the allowance is a file per caller
+  per company, `<company>/call-budget/<hash>.json`, written atomically, mode 0600,
+  expiring after `HELIX_CALL_BUDGET_TTL_HOURS` (default 24). Sessions are files too
+  (`<company>/call-sessions/<id>.json`), pruned after 2 hours.
+- **No reconnect reset**: the key is a hash of the caller's address, not a cookie
+  or session id, because minting a session is free. A caller who reconnects, closes
+  the tab or restarts the browser is still the same budget. The trade is that
+  callers behind one NAT share an allowance.
 - **Contact form**: 5 submissions per IP per hour, same limiter shape as the concierge.
 
 ## Evidence
@@ -115,15 +140,15 @@ card).
 - demotion is instant (file gone, `GET` 404, call page `503`), leaves a sealed receipt, and repeating it is `409`;
 - promotion, revert and demotion receipts form one chain per company;
 - another company's key cannot read, promote or demote (`403`), and does not change the state;
-- the spend cap stops the session after the allowance, and a fresh session gets a fresh allowance;
+- the spend cap stops the session, and a **new session is refused too** — reconnecting cannot mint a fresh budget;
 - the contact form allows 5 and then `429`s.
 
 ## Known limits
 
-- The call page surfaces `503` to the browser; the page itself should render a
-  nicer "call us" fallback. That is dashboard work, not this slice.
-- The spend cap is per in-memory session: a restart forgives an unfinished
-  session. Persisting sessions is the same decision as persisting playground
-  sessions (dashboard audit).
+- A restart can lose at most one in-flight turn's cost, because the charge is
+  written after the provider answers. The alternative (charge first, refund on
+  failure) under-serves a paying caller to protect a few tenths of a cent.
 - `visual` (avatar/media refs) is treated as private for now; when the avatar
   module lands, its public subset needs its own whitelist entry and a leak test.
+- The dashboard still has no screen for promotion: an owner promotes by calling
+  the route. That is the dashboard audit's "absent modules" list, not this slice.
