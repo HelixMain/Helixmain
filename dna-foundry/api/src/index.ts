@@ -4655,7 +4655,22 @@ app.post("/auth/login/verify", async (req, reply) => {
 
 app.get("/auth/me", async (req, reply) => {
   const sess = readSession(parseCookies(req.headers.cookie)[SESSION_COOKIE]);
-  if (!sess) return reply.code(401).send({ ok: false });
+  if (!sess) {
+    // Break-glass key path. A key never sets a cookie, so `me` must also answer
+    // from the headers — otherwise "Unlock with key" always reports rejected.
+    const rec = lookupKey(req.headers["x-api-key"]);
+    if (!rec) return reply.code(401).send({ ok: false });
+    if (rec.level === "operator")
+      return { ok: true, company: "*", role: "company" as const, admin: false };
+    const owner = lookupKey(req.headers["x-owner-key"]);
+    const isOwner = !!owner && owner.level === "owner" && owner.companyId === rec.companyId;
+    return {
+      ok: true,
+      company: rec.companyId,
+      role: (isOwner ? "owner" : "company") as "owner" | "company",
+      admin: false,
+    };
+  }
   // `admin` is decided HERE, from the on-disk allowlist — the client only ever
   // reports what the server told it. A dashboard that decides for itself whether
   // to show admin controls is a dashboard that can be told otherwise.

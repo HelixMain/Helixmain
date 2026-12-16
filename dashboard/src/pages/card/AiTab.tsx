@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api } from '../../api'
 import { Icon } from '../../components/Icon'
+import { ModelPicker } from '../../components/ModelPicker'
 import { useCard } from './CardContext'
 import type { CompanyAiResponse, CompanyAiPatch } from '../../api'
 import { isCredentialRef, REF_HELP } from '../../lib/credentials'
@@ -137,11 +138,9 @@ export function AiTab() {
           </div>
           <div className="col-6">
             <label className="sub" style={{ display: 'block', marginBottom: 6 }}>Model</label>
-            <input style={inputStyle} value={model} list="biz-model-options"
-              placeholder="inherit" onChange={(e) => setModel(e.target.value)} />
-            <datalist id="biz-model-options">
-              {modelsFor(provider || data.account.provider).map((m) => <option key={m} value={m} />)}
-            </datalist>
+            <ModelPicker value={model} options={modelsFor(provider || data.account.provider)}
+              placeholder="model id" inheritLabel="— inherit account default —"
+              fontSize=".82rem" padding=".45rem .6rem" onChange={setModel} />
           </div>
         </div>
         <div style={{ display: 'flex', gap: 8, marginTop: 14 }}>
@@ -185,8 +184,12 @@ export function AiTab() {
                     <option value="">inherit provider</option>
                     {providers.map((p) => <option key={p} value={p}>{PROVIDER_LABEL[p] ?? p}</option>)}
                   </select>
-                  <input style={{ ...inputStyle, width: 190 }} placeholder="inherit model"
-                    value={d.model} onChange={(e) => setScopeDraft((s) => ({ ...s, [a.key]: { ...d, model: e.target.value } }))} />
+                  <div style={{ width: 190 }}>
+                    <ModelPicker value={d.model} options={modelsFor(d.provider || eff?.provider || '')}
+                      placeholder="model id" inheritLabel="inherit model"
+                      fontSize=".82rem" padding=".45rem .6rem"
+                      onChange={(v) => setScopeDraft((s) => ({ ...s, [a.key]: { ...d, model: v } }))} />
+                  </div>
                   <button className="btn" disabled={busy || (!d.provider && !d.model)} onClick={() => saveScope(a.key, false)}>Override</button>
                   {scoped && (
                     <button className="btn btn-ghost" style={{ color: 'var(--bad)' }} disabled={busy} onClick={() => saveScope(a.key, true)}>Clear</button>

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api } from '../api'
 import { Icon } from '../components/Icon'
+import { ModelPicker } from '../components/ModelPicker'
 import type { SettingsResponse } from '../api'
 
 import { isCredentialRef, REF_HELP } from '../lib/credentials'
@@ -102,7 +103,13 @@ export function SettingsPage() {
         <div className="bento">
           <div className="col-6">
             <label className="sub" style={{ display: 'block', marginBottom: 6 }}>Provider</label>
-            <select style={inputStyle} value={provider} onChange={(e) => setProvider(e.target.value)}>
+            <select style={inputStyle} value={provider} onChange={(e) => {
+              const p = e.target.value
+              setProvider(p)
+              // A model from another provider is not offered there; keep the picker honest.
+              const next = data.providers[p]?.models ?? []
+              if (model && !next.includes(model)) setModel(next[0] ?? '')
+            }}>
               {providerNames.map((p) => (
                 <option key={p} value={p}>{PROVIDER_LABEL[p] ?? p}{data.providers[p].hasKey ? ' ✓' : ''}</option>
               ))}
@@ -110,11 +117,11 @@ export function SettingsPage() {
           </div>
           <div className="col-6">
             <label className="sub" style={{ display: 'block', marginBottom: 6 }}>Model</label>
-            <input style={inputStyle} value={model} list="model-options"
-                   onChange={(e) => setModel(e.target.value)} placeholder="deepseek-chat" />
-            <datalist id="model-options">
-              {modelsForProvider.map((m) => <option key={m} value={m} />)}
-            </datalist>
+            <ModelPicker value={model} options={modelsForProvider} placeholder="deepseek-chat"
+                         onChange={setModel} />
+            <div className="sub" style={{ fontSize: '.72rem', marginTop: 6 }}>
+              Pick from this provider's list, or Custom for a model newer than this build.
+            </div>
           </div>
         </div>
 
