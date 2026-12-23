@@ -1,0 +1,10 @@
+Copyright (c) 2026 HelixMain. All rights reserved.
+
+This repository is proprietary and confidential. No part of this repository
+may be copied, modified, distributed, published, sublicensed, or used in
+production without prior written permission from HelixMain.
+
+Third-party and vendored components remain under their own licenses. In
+particular, `vendor/card-protocol` is MIT-licensed (see its `LICENSE`), and
+components derived from or interoperating with OpenBot remain subject to any
+applicable upstream terms. See `LICENSE-DECISION.md`.

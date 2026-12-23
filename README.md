@@ -33,3 +33,9 @@ The card covers identity, voice, sound, offer, operations, policy, handoff, know
 `card-protocol` defines cards; `minipae` provides portable encrypted memory; `agent-phone` provides identity and call signaling; `agent-voice` provides the voice endpoint and media; `SID` defines agent identity. `Agent-Mesh` and `mesh-voice` are a separate direct-IP Meshenger-compatible call path. `helix-agent` is a Nostr DM agent that uses minipae and can hand voice offers toward agent-voice.
 
 The GitHub source repository is still named `cryptonomicsed-byte/helixmain`; the connected GitHub account cannot rename it. The local Gitea backup and this workspace checkout are named `OMO`.
+
+## License
+
+Proprietary — all rights reserved. See [`LICENSE`](LICENSE) and
+[`LICENSE-DECISION.md`](LICENSE-DECISION.md). Vendored and third-party
+components keep their own licenses.

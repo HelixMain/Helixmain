@@ -394,7 +394,7 @@ test("submitter cannot publish, forge state, or bypass validation", async () => 
   // Secret-shaped content in a public field.
   {
     const bad = makeCard("dna_directorysecret0001", 1);
-    bad.identity.name = "sk-abcdefghijklmnopqrstuv";
+    bad.identity.name = "sk-test-placeholder-not-real";
     bad.acting_hash = compiler.actingHash({ ...bad, identity: bad.identity });
     bad.hash = compiler.cardHash(bad);
     const res = await c.req("POST", "/directory/submissions", {
