@@ -83,7 +83,7 @@ export function CardLayout() {
   // payload, all of which are meant to be used by someone who is NOT logged in.
   // An /api/... URL cannot do that: it needs x-api-key, so a scanned QR or a
   // tapped tag would just render an auth error.
-  const publicUrl = `${typeof window !== 'undefined' ? window.location.origin : ''}/b/${id}/`
+  const publicUrl = `${typeof window !== 'undefined' ? window.location.origin : ''}/cards/${id}`
 
   if (loading) {
     return <div style={{ color: 'var(--fg-3)', padding: '3rem', textAlign: 'center' }}>Loading card…</div>
@@ -92,7 +92,7 @@ export function CardLayout() {
     return (
       <div style={{ padding: '3rem', textAlign: 'center', color: 'var(--fg-2)' }}>
         <div style={{ marginBottom: '1rem' }}>{error}</div>
-        <Link to="/" className="btn btn-ghost">← All companies</Link>
+        <Link to="/owner" className="btn btn-ghost">← All companies</Link>
       </div>
     )
   }
@@ -102,7 +102,7 @@ export function CardLayout() {
       <div style={{ color: 'var(--fg)' }}>
         {/* Breadcrumb */}
         <div style={{ marginBottom: '.75rem' }}>
-          <Link to="/" className="sub" style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '.35rem' }}>
+          <Link to="/owner" className="sub" style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '.35rem' }}>
             <Icon name="arrow" size={13} style={{ transform: 'rotate(180deg)' }} /> All companies
           </Link>
         </div>

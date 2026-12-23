@@ -1,4 +1,4 @@
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { useHelixStore } from '../store'
 import { HealthBadge } from './HealthBadge'
 import { Icon } from './Icon'
@@ -69,10 +69,10 @@ export function CompanyCard({ company, health, buildOk }: Props) {
         <button className="btn" onClick={() => go(`/card/${company.id}/voice`)} style={{ fontSize: '.78rem', padding: '.4rem .7rem' }}>
           Test Agent
         </button>
-        <a className="btn btn-ghost" href={`https://helixmain.duckdns.org/${company.id}`} target="_blank" rel="noreferrer"
+        <Link className="btn btn-ghost" to={`/cards/${encodeURIComponent(company.id)}`}
            style={{ fontSize: '.78rem', padding: '.4rem .7rem', textDecoration: 'none' }}>
           Public <Icon name="arrow" size={13} />
-        </a>
+        </Link>
       </div>
     </div>
   )

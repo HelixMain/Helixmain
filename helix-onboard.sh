@@ -21,24 +21,27 @@
 # parsing CARD.md. card.json is a compiler-produced machine view for consumers.
 set -euo pipefail
 
-VPS="hostinger"
-HELIX_DIR="/etc/helix/companies"
-RELAY="wss://omokoda.duckdns.org:3443"
+# All host/path/endpoint values are deployment configuration. Nothing in
+# this script names a vendor host, a production domain, or an old checkout.
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+VPS="${HELIX_ONBOARD_VPS:-localhost}"
+HELIX_DIR="${HELIX_COMPANIES:-/etc/helix/companies}"
+RELAY="${HELIX_RELAY:-${HELIX_VOICE_RELAY:-}}"
 # Protected minipae memory relays (default: the same relay as signalling).
 NIPAE_RELAYS="${HELIX_NIPAE_RELAYS:-$RELAY}"
 # HTTP bridge decision, written explicitly into every generated env:
 # loopback-only (default) or off. Never unauthenticated-public. Override:
 #   HELIX_VOICE_BRIDGE=off helix-onboard create ...   (or --bridge off)
 VOICE_BRIDGE="${HELIX_VOICE_BRIDGE:-loopback}"
-CALLER_BASE="https://helixmain.duckdns.org/call/"
-SPARK_BASE="https://omokoda.duckdns.org/spark/"
-COMPILER="/root/helixmain/dna-foundry/compiler"
+CALLER_BASE="${HELIX_CALLER_BASE:-}"
+SPARK_BASE="${HELIX_SPARK_BASE:-}"
+COMPILER="${HELIX_COMPILER:-${ROOT}/dna-foundry/compiler}"
+ZEROCLAW_PROVIDER_ALIAS="${HELIX_ZEROCLAW_PROVIDER_ALIAS:-openai.helix_llm}"
 
 # LLM address, model, and key come from the provider registry (the same
 # JSON the dashboard reads). The key is resolved from that slot's
 # credential_ref. DEEPSEEK_KEY / LLM_API_KEY still satisfy the shipped
 # default ref. Nothing here names a vendor endpoint.
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 read_llm_fragment() {
   local tenant="$1"
@@ -287,7 +290,7 @@ PYEOF
 # The API verifies this chain (GET /changelog/:id/verify), so the shell-side
 # writer must produce byte-identical hashes to changelog.ts; that is exactly
 # what infra/append-ledger.py does (and it is proven against the API).
-LEDGER_TOOL="/root/helixmain/infra/append-ledger.py"
+LEDGER_TOOL="${HELIX_LEDGER_TOOL:-${ROOT}/infra/append-ledger.py}"
 append_ledger() {
   local id="$1" mutation="$2" note="$3"
   local card_dir="${HELIX_DIR}/${id}"
@@ -371,6 +374,8 @@ append_zeroclaw_config() {
   echo "--> Appending ZeroClaw config for ${id}..."
   ssh "$VPS" "cp '${zc_config}' '${zc_config}.bak-onboard-${ts}'"
 
+  local relay_toml="[]"
+  if [[ -n "$RELAY" ]]; then relay_toml="[\"${RELAY}\"]"; fi
   ssh "$VPS" "cat >> '${zc_config}'" << ZCEOF
 
 # ─── Company: ${id} ───────────────────────────────────────────────────────────
@@ -379,7 +384,7 @@ append_zeroclaw_config() {
 acp_enable_mcp = false
 delegate_same_risk_profile = true
 enabled = true
-model_provider = "openai.deepseek"
+model_provider = "${ZEROCLAW_PROVIDER_ALIAS}"
 risk_profile = "card_agent"
 mcp_bundles = ["${id}_tools"]
 channels = ["nostr.${id}"]
@@ -404,7 +409,7 @@ unrestricted_filesystem = false
 [channels.nostr.${id}]
 enabled = true
 private_key = "${sk_hex}"
-relays = ["wss://omokoda.duckdns.org:3443"]
+relays = ${relay_toml}
 
 [peer_groups.${id}_trusted]
 channel = "nostr.${id}"
@@ -434,7 +439,7 @@ tags = ["card", "${id}"]
 acp_enable_mcp = false
 delegate_same_risk_profile = true
 enabled = true
-model_provider = "openai.deepseek"
+model_provider = "${ZEROCLAW_PROVIDER_ALIAS}"
 risk_profile = "card_agent"
 mcp_bundles = ["${id}_tools"]
 knowledge_bundles = ["${id}_card", "${id}_intel"]
@@ -459,7 +464,7 @@ unrestricted_filesystem = false
 acp_enable_mcp = false
 delegate_same_risk_profile = true
 enabled = true
-model_provider = "openai.deepseek"
+model_provider = "${ZEROCLAW_PROVIDER_ALIAS}"
 risk_profile = "card_agent"
 mcp_bundles = ["${id}_tools"]
 knowledge_bundles = ["${id}_card"]
@@ -484,7 +489,7 @@ unrestricted_filesystem = false
 acp_enable_mcp = false
 delegate_same_risk_profile = false
 enabled = true
-model_provider = "openai.deepseek"
+model_provider = "${ZEROCLAW_PROVIDER_ALIAS}"
 risk_profile = "owner_agent"
 mcp_bundles = ["${id}_tools"]
 knowledge_bundles = ["${id}_card", "${id}_intel"]

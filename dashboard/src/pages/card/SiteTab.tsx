@@ -212,7 +212,7 @@ export function SiteTab() {
         {phone
           ? <QrCard label="Call the business" text={`tel:${phone.replace(/\s/g, '')}`} />
           : <QrCard label="Call the business" text="not set" note="no phone on the card" />}
-        <QrCard label="Talk to AI Agent" text={`https://helixmain.duckdns.org/call/${id}`} note="scan to talk to Helix AI (orb)" />
+        <QrCard label="Talk to AI Agent" text={`${typeof window !== 'undefined' ? window.location.origin : ''}/cards/${id}${card?.hash ? `?v=${card?.version ?? 1}&h=${card.hash}` : ''}`} note="scan to open the public card door" />
       </div>
 
       {/* NFC payload */}

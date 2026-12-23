@@ -19,8 +19,10 @@ import {
 } from "@simplewebauthn/server";
 import type { StoredCredential } from "./passkeys";
 
-export const RP_ID = process.env.HELIX_RP_ID || "helixmain.duckdns.org";
-export const RP_ORIGIN = process.env.HELIX_RP_ORIGIN || "https://helixmain.duckdns.org";
+// Deployment configuration only; an unset origin/host fails WebAuthn closed
+// instead of silently enrolling passkeys for a stale domain.
+export const RP_ID = process.env.HELIX_RP_ID || "";
+export const RP_ORIGIN = process.env.HELIX_RP_ORIGIN || "";
 export const RP_NAME = "HelixMain Owner Dashboard";
 
 /** Begin registration. Resident (discoverable) keys + required UV so login can be

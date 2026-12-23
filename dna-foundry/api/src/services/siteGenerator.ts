@@ -164,6 +164,8 @@ export async function generateWebsite(
 
   const addressEncoded = encodeURIComponent(address || name);
   const currentYear = new Date().getFullYear();
+  const callBase = (process.env.HELIX_PUBLIC_BASE_URL || process.env.HELIX_PUBLIC_SITE || "").replace(/\/+$/, "");
+  const callUrl = `${callBase}/api/call/${companyId}`;
 
   const prompt = `You are a world-class web designer building a production landing page. Generate a complete, stunning, single-file HTML page for this business. The output must be ONLY valid HTML — no markdown, no code fences, no explanation.
 
@@ -176,7 +178,7 @@ BUSINESS DETAILS:
 - Address: ${address || ""}
 - Hours: ${hours || "Call for hours"}
 - Voice / Tone: ${tone}
-- AI Agent Call URL: https://helixmain.duckdns.org/api/call/${companyId}
+- AI Agent Call URL: ${callUrl}
 
 OFFERINGS:
 ${offeringsList}
@@ -204,7 +206,7 @@ REQUIRED SECTIONS (include ALL of them in order):
    - Bold 72px+ headline with the business name
    - Tagline as a subtitle
    - Elevator pitch as a short paragraph
-   - Two CTA buttons: "Book Now / Contact Us" (primary) and "Talk to our AI Agent" (ghost/outline, links to https://helixmain.duckdns.org/api/call/${companyId})
+   - Two CTA buttons: "Book Now / Contact Us" (primary) and "Talk to our AI Agent" (ghost/outline, links to ${callUrl})
    - Subtle animated background: CSS gradient animation (no canvas needed)
 
 3. ABOUT SECTION (id="about")
@@ -244,7 +246,7 @@ REQUIRED SECTIONS (include ALL of them in order):
    - Full-width section with dark gradient
    - Heading: "Chat with Our AI Agent — Available 24/7"
    - Subtext about instant answers
-   - Glowing pulsing CTA button linking to https://helixmain.duckdns.org/api/call/${companyId}
+   - Glowing pulsing CTA button linking to ${callUrl}
 
 10. FOOTER
     - Business name, copyright ${currentYear} ${name}

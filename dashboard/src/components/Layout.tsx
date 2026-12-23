@@ -30,7 +30,7 @@ export function Layout() {
 
   // Which destination this route offers. Two explicit reads so the intent is
   // legible at the call site rather than buried in a ternary.
-  const onDashboard = pathname === '/'
+  const onDashboard = pathname === '/owner'
   const inSection = pathname.startsWith('/settings') || pathname.startsWith('/leads')
 
   useEffect(() => { api.listCompanies().then(setCompanies).catch(() => {}) }, [setCompanies])
@@ -90,7 +90,7 @@ export function Layout() {
           )}
 
           {inSection && (
-            <NavLink to="/" end style={({ isActive }) => slot(isActive)} title="Companies">
+            <NavLink to="/owner" end style={({ isActive }) => slot(isActive)} title="Companies">
               {({ isActive }) => (
                 <span style={{
                   width: 24, height: 24, borderRadius: 7, display: 'grid', placeItems: 'center', flexShrink: 0,

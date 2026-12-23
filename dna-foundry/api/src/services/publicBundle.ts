@@ -454,3 +454,21 @@ export function bundleStatus(root: string, companyId: string): {
     reason: verdict.reason,
   };
 }
+
+/**
+ * Annex card-public-bundle/0.2 signature helper. Uses the same managed Ed25519
+ * bundle key as the legacy bundle, but emits the annex signature shape: raw
+ * 32-byte public key hex, 64-byte signature hex, and no SPKI/base64 wrappers.
+ */
+export function signDirectoryPayload(payload: string, keyId: string): {
+  alg: "ed25519";
+  key_id: string;
+  public_key: string;
+  value: string;
+} {
+  const key = signingKey();
+  const spki = key.publicKey.export({ type: "spki", format: "der" }) as Buffer;
+  const rawPub = Buffer.from(spki).subarray(-32).toString("hex");
+  const value = crypto.sign(null, Buffer.from(payload, "utf8"), key.privateKey).toString("hex");
+  return { alg: "ed25519", key_id: keyId, public_key: rawPub, value };
+}

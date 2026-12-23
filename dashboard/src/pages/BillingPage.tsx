@@ -221,7 +221,7 @@ export function BillingPage() {
   }
 
   function handleCopyReferral(code: string) {
-    const link = `https://helixmain.duckdns.org/?ref=${code}`
+    const link = new URL(`${import.meta.env.BASE_URL}?ref=${code}`, window.location.origin).toString()
     navigator.clipboard.writeText(link).then(() => {
       setCopied(true)
       setTimeout(() => setCopied(false), 2000)
@@ -547,7 +547,7 @@ export function BillingPage() {
                 </button>
               </div>
               <div style={{ fontSize: '0.75rem', color: 'var(--fg-3)', marginTop: '0.5rem' }}>
-                Share: https://helixmain.duckdns.org/?ref={affiliate.account.referralCode}
+                Share: {new URL(`${import.meta.env.BASE_URL}?ref=${affiliate.account.referralCode}`, window.location.origin).toString()}
               </div>
             </div>
 

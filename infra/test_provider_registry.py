@@ -149,7 +149,9 @@ class ProviderRegistryTests(unittest.TestCase):
             import jsonschema
         except ImportError:
             self.skipTest("jsonschema not installed")
-        jsonschema.validate(json.loads(DEFAULTS.read_text()), json.loads(SCHEMA.read_text()))
+        schema = json.loads(SCHEMA.read_text())
+        schema.pop("$id", None)
+        jsonschema.validate(json.loads(DEFAULTS.read_text()), schema)
 
 
 ECO_SEED = ROOT / "agent-os" / "contracts" / "provider-registry.eco-seed.json"
@@ -217,7 +219,12 @@ class EcoSeedTests(unittest.TestCase):
             import jsonschema
         except ImportError:
             self.skipTest("jsonschema not installed")
-        jsonschema.validate(json.loads(ECO_SEED.read_text()), json.loads(SCHEMA.read_text()))
+        schema = json.loads(SCHEMA.read_text())
+        # The contract id (`helix.provider-registry/1`) is not a resolvable URL;
+        # jsonschema 4.10 tries to resolve local #/$defs against it. Drop only
+        # the id for offline validation; the contract itself still pins it.
+        schema.pop("$id", None)
+        jsonschema.validate(json.loads(ECO_SEED.read_text()), schema)
 
     # Free route + premium route for every role (MASTER 2026-12-14): the
     # providers slot is the free/local default; the premium paid adapter is

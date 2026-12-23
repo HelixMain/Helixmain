@@ -37,7 +37,7 @@ from typing import NoReturn
 CONFIG = os.environ.get("ZEROCLAW_CONFIG", "/etc/zeroclaw/config.toml")
 COMPANIES = os.environ.get("HELIX_COMPANIES", "/etc/helix/companies")
 ZEROCLAW_HOME = os.environ.get("ZEROCLAW_HOME", "/etc/zeroclaw")
-RELAY = os.environ.get("HELIX_RELAY", "wss://omokoda.duckdns.org:3443")
+RELAY = os.environ.get("HELIX_RELAY", "")
 SPARK_MCP = os.environ.get("SPARK_GATE_MCP", "/usr/local/bin/spark-gate-mcp")
 ACCOUNT_AGENT = os.environ.get("HELIX_ACCOUNT_AGENT", "helix")
 RESTART = os.environ.get("ZEROCLAW_RESTART", "1") == "1"
@@ -89,6 +89,7 @@ def utcnow() -> datetime.datetime:
 
 def render_agent(cid: str, privkey: str, stamp: str) -> str:
     d = f"{COMPANIES}/{cid}"
+    relay_toml = json.dumps([RELAY]) if RELAY else "[]"
     return f"""
 
 # ─── Company: {cid} ──────────────────────────────────────────────────────────
@@ -125,7 +126,7 @@ unrestricted_filesystem = false
 [channels.nostr.{cid}]
 enabled = true
 private_key = "{privkey}"
-relays = ["{RELAY}"]
+relays = {relay_toml}
 
 [peer_groups.{cid}_trusted]
 channel = "nostr.{cid}"

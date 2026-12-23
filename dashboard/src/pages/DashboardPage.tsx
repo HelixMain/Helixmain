@@ -196,6 +196,9 @@ export function DashboardPage() {
           <Link className="btn btn-ghost" to="/leads" style={{ textDecoration: 'none' }}>
             <Icon name="pin" size={15} /> Leads
           </Link>
+          <Link className="btn btn-ghost" to="/review" style={{ textDecoration: 'none' }}>
+            <Icon name="shield" size={15} /> Review queue
+          </Link>
           <Link className="btn btn-primary" to="/onboard" style={{ textDecoration: 'none' }}>
             <Icon name="onboard" size={15} /> Onboard a Business
           </Link>

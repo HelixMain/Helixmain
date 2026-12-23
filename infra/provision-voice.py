@@ -33,7 +33,7 @@ import sys
 from typing import NoReturn
 
 COMPANIES = os.environ.get("HELIX_COMPANIES", "/etc/helix/companies")
-RELAY = os.environ.get("HELIX_VOICE_RELAY", "wss://omokoda.duckdns.org:3443")
+RELAY = os.environ.get("HELIX_VOICE_RELAY", "")
 # Memory relays default to the signalling relay; override per deployment.
 NIPAE_RELAYS = os.environ.get("HELIX_NIPAE_RELAYS", RELAY)
 # HTTP bridge decision, explicit in every generated env: the agent-voice

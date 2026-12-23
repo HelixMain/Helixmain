@@ -24,6 +24,25 @@ export {
   PRIVATE_FIELD_NAMES,
 } from "./public-bundle";
 export type { PublicBundle, BundleDiff } from "./public-bundle";
+
+export { tierViews, verifyTierHash } from "./tiers";
+export type { TierName, TierViews } from "./tiers";
+export {
+  DIRECTORY_FORMATS,
+  CARD_FORMAT,
+  REVIEW_STATES,
+  publicBundleSigningInput,
+  publicBundleHash,
+  unsignedPublicBundle,
+  verifyPublicBundleSignature,
+  validatePublicBundle,
+  validateSubmission,
+  intakeSubmission,
+  reviewSubmission,
+  buildListingEntry,
+  validateListingEntry,
+} from "./directory";
+export type { DirectoryCheck, ReviewResult, ListingResult, ReviewState } from "./directory";
 export {
   compileOpenshellPolicy,
   emitOpenshellPolicyYaml,

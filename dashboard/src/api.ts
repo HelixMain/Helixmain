@@ -1,7 +1,7 @@
 /**
  * Typed fetch wrapper for the Fastify DNA Foundry API.
- * All /api/* calls proxy → http://localhost:3101 via Vite dev server.
- * SparkGatekeeper calls go directly to http://localhost:9100 (proxied at /queue, /approve, /deny).
+ * The browser always calls the same-origin relative `/api` prefix (Vite dev
+ * proxies it; production nginx proxies it). No host or port is hardcoded here.
  */
 
 const BASE = '/api'
@@ -688,4 +688,218 @@ export const api = {
     get<CompanyAiResponse>(`/settings/${encodeURIComponent(orgId)}`),
   saveCompanyAi: (orgId: string, body: CompanyAiPatch) =>
     request<CompanyAiResponse>('PUT', `/settings/${encodeURIComponent(orgId)}`, body),
+
+  // Public directory — anonymous, read-only approved listings.
+  directoryList: () => get<DirectoryIndex>('/directory'),
+  directoryCard: (cardId: string) =>
+    get<PublicDirectoryCard>(`/directory/cards/${encodeURIComponent(cardId)}`),
+  directoryBundle: (hash: string) =>
+    get<Record<string, unknown>>(`/directory/bundles/${encodeURIComponent(hash)}`),
+
+  // Public submit-card intake — no login, stored as untrusted draft.
+  directorySubmit: (body: Record<string, unknown>) =>
+    post<DirectorySubmitResult>('/directory/submissions', body),
+
+  // Public directory concierge (SSE stream, bounded per-IP server-side).
+  directoryChat: (message: string, onChunk: (text: string) => void, signal?: AbortSignal) =>
+    streamPublicDirectoryChat(message, onChunk, signal),
+
+  // Internal review/listing actions. Server-side owner/operator auth only.
+  directoryReviewQueue: () => internalJson<DirectoryReviewQueue>('GET', '/directory/review/queue'),
+  directoryApprove: (submissionId: string, reason?: string | null) =>
+    internalJson<DirectoryReviewResult>(
+      'POST', `/directory/review/submissions/${encodeURIComponent(submissionId)}/approve`,
+      { reason: reason ?? null }),
+  directoryReject: (submissionId: string, reason: string) =>
+    internalJson<DirectoryReviewResult>(
+      'POST', `/directory/review/submissions/${encodeURIComponent(submissionId)}/reject`,
+      { reason }),
+  directoryPublishListing: (submissionId: string) =>
+    internalJson<DirectoryPublishResult>(
+      'POST', `/directory/review/submissions/${encodeURIComponent(submissionId)}/listing`, {}),
+  directoryDemote: (body: { card_id?: string; listing_id?: string; reason?: string }) =>
+    internalJson<{ ok: boolean; removed: Array<{ listing_id: string; card_id: string }>; receipt: DirectoryReceipt }>(
+      'POST', '/directory/listings/demote', body),
+}
+
+// ---------------------------------------------------------------------------
+// Public directory / submit-card / review types
+// ---------------------------------------------------------------------------
+
+export interface DirectoryDoors {
+  qr?: string
+  chat?: string
+  call?: string
+}
+
+export interface DirectoryBundleRef {
+  format: 'card-public-bundle/0.2'
+  uri: string
+  hash: string
+  signature: { alg: 'ed25519'; key_id: string; public_key: string; value: string }
+}
+
+export interface DirectoryCardSummary {
+  card_id: string
+  card_version: number
+  card_hash: string
+  acting_hash: string
+  status: 'approved'
+  listed: boolean
+  listed_at: string
+  name: string | null
+  tagline: string | null
+  public_view: Record<string, unknown>
+  view_hash: string
+  signed_at: string
+  doors: DirectoryDoors
+  public_bundle: DirectoryBundleRef
+}
+
+export interface DirectoryIndex {
+  ok: boolean
+  format: 'card-listing-index/0.2'
+  cards: DirectoryCardSummary[]
+  count: number
+}
+
+export interface PublicDirectoryCard extends DirectoryCardSummary {
+  listing: Record<string, unknown>
+}
+
+export interface DirectorySubmitResult {
+  ok: boolean
+  submission_id: string
+  submitted_at: string
+  state: 'draft'
+  decision: null
+  listed: false
+  trusted: false
+}
+
+export interface DirectoryDecision {
+  at: string
+  by: string
+  reason: string | null
+}
+
+export interface DirectorySubmission {
+  format: 'card-submission/0.2'
+  submission_id: string
+  submitted_at: string
+  state: 'draft' | 'approved' | 'rejected'
+  decision: DirectoryDecision | null
+  card_format: string
+  card: Record<string, any>
+  public_bundle: Record<string, any>
+  doors: DirectoryDoors
+}
+
+export interface DirectoryListing {
+  format: 'card-listing/0.2'
+  listing_id: string
+  card_id: string
+  card_version: number
+  card_hash: string
+  acting_hash: string
+  public_bundle: { format: string; uri: string; hash: string; signature: Record<string, unknown> }
+  doors: DirectoryDoors
+  listed_at: string
+}
+
+export interface DirectoryReceipt {
+  id: string
+  kind: string
+  at: string
+  actor: string
+  card_id: string | null
+  card_hash: string | null
+  card_version: number | null
+  submission_id?: string
+  listing_id?: string | null
+  bundle_hash?: string | null
+  reason?: string | null
+  previous_receipt_hash: string
+  receipt_hash: string
+}
+
+export interface DirectoryReviewQueue {
+  ok: boolean
+  submissions: DirectorySubmission[]
+  listings: DirectoryListing[]
+  receipts: DirectoryReceipt[]
+  verified_receipts: Array<{ ok: boolean; code: string | null; errors: string[] }>
+}
+
+export interface DirectoryReviewResult {
+  ok: boolean
+  submission: DirectorySubmission
+  receipt: DirectoryReceipt
+  listed: false
+}
+
+export interface DirectoryPublishResult {
+  ok: boolean
+  listing: DirectoryListing
+  receipt: DirectoryReceipt
+  already_listed: boolean
+}
+
+async function internalJson<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await authFetch(path, {
+    method,
+    headers: body !== undefined ? { 'Content-Type': 'application/json' } : {},
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  })
+  const text = await res.text()
+  if (!res.ok) throw new ApiError(method, path, res.status, text)
+  return JSON.parse(text) as T
+}
+
+async function streamPublicDirectoryChat(
+  message: string,
+  onChunk: (text: string) => void,
+  signal?: AbortSignal,
+): Promise<string> {
+  const res = await fetch(`${BASE}/directory/chat`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ message }),
+    signal,
+  })
+  if (!res.ok) {
+    const text = await res.text().catch(() => res.statusText)
+    throw new ApiError('POST', '/directory/chat', res.status, text)
+  }
+  const reader = res.body?.getReader()
+  if (!reader) throw new Error('streaming is not supported by this browser')
+  const dec = new TextDecoder()
+  let buf = ''
+  let full = ''
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buf += dec.decode(value, { stream: true })
+    let idx = buf.indexOf('\n\n')
+    while (idx >= 0) {
+      const frame = buf.slice(0, idx)
+      buf = buf.slice(idx + 2)
+      const line = frame.split('\n').find((l) => l.startsWith('data:'))
+      if (!line) continue
+      let f: any = null
+      try { f = JSON.parse(line.slice(5).trim()) } catch { f = null }
+      if (!f) continue
+      if (f.type === 'chunk' && typeof f.content === 'string') {
+        full += f.content
+        onChunk(f.content)
+      } else if (f.type === 'done' && typeof f.full_response === 'string' && f.full_response) {
+        full = f.full_response
+      } else if (f.type === 'error') {
+        throw new Error(f.message || 'directory chat error')
+      }
+    }
+    idx = buf.indexOf('\n\n')
+  }
+  return full
 }

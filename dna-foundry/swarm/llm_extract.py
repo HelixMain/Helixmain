@@ -6,15 +6,12 @@ Each domain prompt keeps the original's discipline: EXTREME conciseness
 (15-word limits), exact item counts, JSON-only output. The LLM is the writer:
 it produces strings the heuristics can't. Jev stays the decider.
 
-Active only when HELIX_MODEL_GATEWAY_URL is set (OpenAI-compatible
-/v1/chat/completions). Otherwise agents run the heuristic skills and this
-module is never called.
-
-DeepSeek is the default writer: set HELIX_MODEL_GATEWAY_URL to
-https://api.deepseek.com/v1 and HELIX_MODEL_GATEWAY_KEY to a DeepSeek API
-key (or connect the `deepseek` credential in the Secure Vault). The model
-defaults to deepseek-v4-flash on deepseek.com URLs; override with
-HELIX_WRITER_MODEL.
+Endpoint, model and credential come from the per-company provider registry
+(role `llm`, aspect `extraction`, preferring its `flash` tier), resolved via
+infra/provider_registry.py. Deployment-level env overrides are still honoured:
+HELIX_MODEL_GATEWAY_URL, HELIX_MODEL_GATEWAY_KEY, HELIX_WRITER_MODEL and
+HELIX_TENANT. No vendor host, model name, credential helper path, or key is
+hardcoded here; fail closed with {} whenever no configured route exists.
 """
 from __future__ import annotations
 
@@ -76,84 +73,52 @@ PROMPTS: dict[str, dict] = {
 _MAX_TEXT = 6000
 
 
-def _writer_model(url: str) -> str:
-    explicit = os.environ.get("HELIX_WRITER_MODEL")
-    if explicit:
-        return explicit
-    if "deepseek.com" in url:
-        return "deepseek-v4-flash"
-    return "writer"
 
-
-_DEEPSEEK_URL = "https://api.deepseek.com/v1"
-_DEEPSEEK_CREDENTIAL = "custom.deepseek"
-_CREDS_HELPER_PATH = "/opt/hatch/skills/skill-creator/bin/dynamic_credentials.py"
-
-_vault_probe: bool | None = None
-
-
-def _creds_helper():
-    """Lazy import of the Secure Vault surrogate helper."""
-    import importlib.util
-    spec = importlib.util.spec_from_file_location(
-        "dynamic_credentials", _CREDS_HELPER_PATH)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-def _vault_available() -> bool:
-    """Cached probe: is the DeepSeek vault credential present?"""
-    global _vault_probe
-    if _vault_probe is not None:
-        return _vault_probe
+def _registry_gateway() -> tuple[str, str, str]:
+    """Resolve (base_url, model, key) from the shared provider registry."""
+    import sys
+    sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent.parent.parent / "infra"))
     try:
-        helper = _creds_helper()
-        helper.dynamic_credential_entry(_DEEPSEEK_CREDENTIAL)
-        _vault_probe = True
+        import provider_registry as pr
+        slot = pr.resolve_role(
+            "llm", tenant=os.environ.get("HELIX_TENANT") or None, aspect="extraction")
     except Exception:
-        _vault_probe = False
-    return _vault_probe
-
-
-def _gateway_url() -> str | None:
-    """Explicit env URL wins; otherwise the connected DeepSeek credential
-    supplies its default endpoint."""
-    url = os.environ.get("HELIX_MODEL_GATEWAY_URL")
-    if url:
-        return url
-    if _vault_available():
-        return _DEEPSEEK_URL
-    return None
-
-
-def _apply_auth(req) -> bool:
-    """Attach auth to the request. Explicit env key wins; otherwise use the
-    Secure Vault surrogate. Returns False when no auth is available."""
-    key = os.environ.get("HELIX_MODEL_GATEWAY_KEY")
-    if key:
-        req.add_header("Authorization", f"Bearer {key}")
-        return True
+        return "", "", ""
+    tiers = slot.get("tiers") or {}
+    url = str(slot.get("base_url") or "").rstrip("/")
+    model = str(tiers.get("flash") or slot.get("model") or "")
+    ref = slot.get("credential_ref")
     try:
-        helper = _creds_helper()
-        helper.add_surrogate_to_request(
-            req, _DEEPSEEK_CREDENTIAL, allowed_hosts=["api.deepseek.com"])
-        return True
+        key = pr.resolve_key(ref) if ref else ""
     except Exception:
-        return False
+        key = ""
+    return url, model, key
+
+
+def _gateway() -> tuple[str, str, str] | None:
+    """Explicit deployment config wins; otherwise the registry route is used."""
+    reg_url, reg_model, reg_key = _registry_gateway()
+    url = (os.environ.get("HELIX_MODEL_GATEWAY_URL") or reg_url).rstrip("/")
+    model = os.environ.get("HELIX_WRITER_MODEL") or reg_model
+    key = os.environ.get("HELIX_MODEL_GATEWAY_KEY") or reg_key
+    if not (url and model and key):
+        return None
+    return url, model, key
+
 
 
 def llm_extract(domain: str, text: str, extra: dict | None = None) -> dict:
     """Run one per-agent strategist prompt. Returns {} when unconfigured or on failure."""
     spec = PROMPTS.get(domain)
-    url = _gateway_url()
-    if not url or not spec:
+    gateway = _gateway()
+    if not gateway or not spec:
         return {}
+    url, model, key = gateway
     user = spec["user"].replace("{TEXT}", text[:_MAX_TEXT])
     for k, v in (extra or {}).items():
         user = user.replace("{" + k.upper() + "}", str(v))
     body = {
-        "model": _writer_model(url),
+        "model": model,
         "messages": [
             {"role": "system", "content": spec["system"]},
             {"role": "user", "content": user},
@@ -163,11 +128,10 @@ def llm_extract(domain: str, text: str, extra: dict | None = None) -> dict:
     }
     try:
         req = urllib.request.Request(
-            url.rstrip("/") + "/chat/completions",
+            url + "/chat/completions",
             data=json.dumps(body).encode(),
-            headers={"Content-Type": "application/json"})
-        if not _apply_auth(req):
-            return {}
+            headers={"Content-Type": "application/json",
+                     "Authorization": f"Bearer {key}"})
         with urllib.request.urlopen(req, timeout=60) as r:
             resp = json.loads(r.read())
         return json.loads(resp["choices"][0]["message"]["content"])
@@ -176,4 +140,4 @@ def llm_extract(domain: str, text: str, extra: dict | None = None) -> dict:
 
 
 def llm_configured() -> bool:
-    return _gateway_url() is not None
+    return _gateway() is not None

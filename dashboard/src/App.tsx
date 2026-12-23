@@ -1,5 +1,9 @@
 import { Routes, Route, Navigate, useParams } from 'react-router-dom'
 import { Layout } from './components/Layout'
+import { DirectoryPage } from './pages/DirectoryPage'
+import { PublicCardPage } from './pages/PublicCardPage'
+import { SubmitCardPage } from './pages/SubmitCardPage'
+import { ReviewPage } from './pages/ReviewPage'
 import { DashboardPage }     from './pages/DashboardPage'
 import { OnboardPage }       from './pages/OnboardPage'
 import { GreetingPage }      from './pages/GreetingPage'
@@ -37,7 +41,7 @@ import { LeadsLayout }   from './pages/leads/LeadsLayout'
 /** /company/:id → /card/:id, preserving the id. */
 function LegacyCompany() {
   const { id } = useParams<{ id: string }>()
-  return <Navigate to={id ? `/card/${id}` : '/'} replace />
+  return <Navigate to={id ? `/card/${id}` : '/owner'} replace />
 }
 
 /** Redirect inside a card: /card/:id/<old> → /card/:id/<to>.
@@ -45,15 +49,24 @@ function LegacyCompany() {
  *  resolved against the ROOT here and landed on the global legacy /playground route → "/". */
 function CardRedirect({ to }: { to: string }) {
   const { id } = useParams<{ id: string }>()
-  return <Navigate to={id ? `/card/${id}/${to}` : '/'} replace />
+  return <Navigate to={id ? `/card/${id}/${to}` : '/owner'} replace />
 }
 
 export default function App() {
   return (
     <Routes>
+      {/* Public, no-login, read-only directory surface. */}
+      <Route index element={<DirectoryPage />} />
+      <Route path="directory" element={<DirectoryPage />} />
+      <Route path="directory/" element={<DirectoryPage />} />
+      <Route path="cards/:id" element={<PublicCardPage />} />
+      <Route path="submit" element={<SubmitCardPage />} />
+      {/* Internal review UI; server-side auth only, no login ritual here. */}
+      <Route path="review" element={<ReviewPage />} />
+
       <Route element={<Layout />}>
-        {/* Global — the only things that are account-wide */}
-        <Route index                   element={<DashboardPage />} />
+        {/* Internal owner dashboard (the original dashboard now lives at /owner). */}
+        <Route path="owner"            element={<DashboardPage />} />
         <Route path="onboard"          element={<OnboardPage />} />
 
         {/* Settings — the account section: AI & keys, Portfolio, Billing, Approvals. */}
@@ -62,12 +75,12 @@ export default function App() {
           <Route path="portfolio" element={<PortfolioPage />} />
           <Route path="billing"   element={<BillingPage />} />
           <Route path="approvals" element={<ApprovalsPage />} />
-          <Route path="security" element={<SecurityPage />} />
-          <Route path="identity" element={<SidIdentityPage />} />
+          <Route path="security"  element={<SecurityPage />} />
+          <Route path="identity"  element={<SidIdentityPage />} />
           <Route path="communications" element={<CommunicationsPage />} />
-          <Route path="media" element={<AvatarMediaPage />} />
-          <Route path="console" element={<DevConsolePage />} />
-          <Route path="network" element={<AgentNetworkPage />} />
+          <Route path="media"     element={<AvatarMediaPage />} />
+          <Route path="console"   element={<DevConsolePage />} />
+          <Route path="network"   element={<AgentNetworkPage />} />
           <Route path="memory" element={<MemoryPage />} />
           <Route path="tools" element={<ToolsPage />} />
         </Route>
@@ -116,16 +129,15 @@ export default function App() {
         <Route path="portfolio"   element={<Navigate to="/settings/portfolio" replace />} />
         <Route path="billing"     element={<Navigate to="/settings/billing" replace />} />
         <Route path="approvals"   element={<Navigate to="/settings/approvals" replace />} />
-        <Route path="leads"       element={<Navigate to="/leads" replace />} />
         <Route path="pipeline"    element={<Navigate to="/leads/pipeline" replace />} />
         <Route path="schedule"    element={<Navigate to="/leads/schedule" replace />} />
-        <Route path="campaigns"   element={<Navigate to="/" replace />} />
-        <Route path="intel"       element={<Navigate to="/" replace />} />
-        <Route path="playground"  element={<Navigate to="/" replace />} />
-        <Route path="greeting"    element={<Navigate to="/" replace />} />
-        <Route path="voice-studio" element={<Navigate to="/" replace />} />
-
-        <Route path="*" element={<Navigate to="/" replace />} />
+        <Route path="campaigns"   element={<Navigate to="/owner" replace />} />
+        <Route path="intel"       element={<Navigate to="/owner" replace />} />
+        <Route path="playground"  element={<Navigate to="/owner" replace />} />
+        <Route path="greeting"    element={<Navigate to="/owner" replace />} />
+        <Route path="voice-studio" element={<Navigate to="/owner" replace />} />
+        <Route path="leads"       element={<Navigate to="/leads" replace />} />
+        <Route path="*"           element={<Navigate to="/owner" replace />} />
       </Route>
     </Routes>
   )

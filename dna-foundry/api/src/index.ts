@@ -62,6 +62,21 @@ import {
   verifyBundle,
 } from "./services/publicBundle";
 import {
+  demoteDirectoryListing,
+  getListedPublicBundle,
+  getPublicDirectoryCard,
+  listDirectoryReceipts,
+  listDirectorySubmissions,
+  listPublicDirectory,
+  publicCardView,
+  publicListingDetail,
+  publishDirectorySubmission,
+  readDirectorySubmission,
+  reviewDirectorySubmission,
+  submitPublicCard,
+  verifyDirectoryReceipt,
+} from "./services/directory";
+import {
   captureRevision,
   listRevisions,
   listRevertReceipts,
@@ -465,7 +480,10 @@ async function readVoiceIdentity(
 
 /** The relays a business's endpoint subscribes to (its env), else the platform default. */
 async function readVoiceRelays(companyId: string): Promise<string[]> {
-  const fallback = [process.env.HELIX_VOICE_RELAY || "wss://omokoda.duckdns.org:3443"];
+  const fallback = (process.env.HELIX_VOICE_RELAY || "")
+    .split(",")
+    .map((r) => r.trim())
+    .filter(Boolean);
   try {
     const env = await fs.readFile(path.join(HELIX_COMPANIES, companyId, "env"), "utf8");
     const m = env.match(/^AGENT_VOICE_RELAYS=(.*)$/m);
@@ -1888,9 +1906,10 @@ app.post("/greeting", { preHandler: requireAuth }, async (req, reply) => {
 
 // GET /build-status — proxy the build-status.json written by helix-rebuild.sh
 app.get("/build-status", { preHandler: requireAuth }, async (_req, reply) => {
-  const BUILD_STATUS_URL = "https://helixmain.duckdns.org/build-status.json";
+  const buildStatusUrl = process.env.HELIX_BUILD_STATUS_URL?.trim();
+  if (!buildStatusUrl) return reply.code(200).send({ status: "unknown", reason: "not configured" });
   try {
-    const res = await fetch(BUILD_STATUS_URL, { signal: AbortSignal.timeout(5000) });
+    const res = await fetch(buildStatusUrl, { signal: AbortSignal.timeout(5000) });
     if (!res.ok) return reply.code(200).send({ status: "unknown", reason: `upstream ${res.status}` });
     const json = await res.json();
     return reply.code(200).send(json);
@@ -3547,13 +3566,15 @@ app.get("/plan/:companyId/html", { preHandler: requireAuth }, async (req, reply)
 //            review. Never public, never charged. (Formerly /site/generate.)
 // ---------------------------------------------------------------------------
 
-const PUBLIC_SITE_BASE =
-  process.env.HELIX_PUBLIC_SITE || "https://helixmain.duckdns.org";
-const PUBLISH_SCRIPT =
-  process.env.HELIX_PUBLISH_SCRIPT || "/root/helixmain/infra/site-publish.sh";
+const PUBLIC_SITE_BASE = (process.env.HELIX_PUBLIC_SITE || "").replace(/\/+$/, "");
+const PUBLISH_SCRIPT = process.env.HELIX_PUBLISH_SCRIPT || "";
 
 function runPublish(companyId: string, timeoutMs = 180_000) {
   return new Promise<{ code: number; out: string; err: string }>((resolve) => {
+    if (!PUBLISH_SCRIPT) {
+      resolve({ code: 127, out: "", err: "HELIX_PUBLISH_SCRIPT is not configured" });
+      return;
+    }
     const p = spawn("/bin/bash", [PUBLISH_SCRIPT, companyId], {
       cwd: ROOT,
       env: { ...process.env, HELIX_CARD_ROOT: HELIX_COMPANIES },
@@ -4203,13 +4224,15 @@ app.post("/billing/checkout", { preHandler: requireAuth }, async (req, reply) =>
   const isTier = Object.values(TIER_PRICES).some((t) => t.priceId === body.priceId);
   const mode   = isTier ? "subscription" : "payment";
 
+  const dashboardBase = (process.env.HELIX_DASHBOARD_BASE_URL || PUBLIC_SITE_BASE || publicBaseUrl(req)).replace(/\/+$/, "");
+  if (!dashboardBase) return reply.code(503).send({ ok: false, error: "dashboard base URL is not configured" });
   const params = new URLSearchParams({
     mode,
     "line_items[0][price]":    body.priceId,
     "line_items[0][quantity]": "1",
     "metadata[companyId]":     body.companyId,
-    success_url: `https://helixmain.duckdns.org/dashboard/billing?session_id={CHECKOUT_SESSION_ID}`,
-    cancel_url:  `https://helixmain.duckdns.org/dashboard/billing`,
+    success_url: `${dashboardBase}/dashboard/billing?session_id={CHECKOUT_SESSION_ID}`,
+    cancel_url:  `${dashboardBase}/dashboard/billing`,
   });
 
   try {
@@ -4390,9 +4413,11 @@ app.get("/billing/portal/:companyId", { preHandler: requireAuth }, async (req, r
   }
 
   try {
+    const dashboardBase = (process.env.HELIX_DASHBOARD_BASE_URL || PUBLIC_SITE_BASE || publicBaseUrl(req)).replace(/\/+$/, "");
+    if (!dashboardBase) return reply.code(503).send({ ok: false, error: "dashboard base URL is not configured" });
     const params = new URLSearchParams({
       customer:   customerId,
-      return_url: `https://helixmain.duckdns.org/dashboard/billing`,
+      return_url: `${dashboardBase}/dashboard/billing`,
     });
 
     const res = await fetch("https://api.stripe.com/v1/billing_portal/sessions", {
@@ -4822,6 +4847,275 @@ app.post("/agent/chat/:companyId", { preHandler: requireAuth }, async (req, repl
   // Take the response over: everything from here is SSE we write by hand.
   await streamAgentTurn(reply, agent, turnMessage(agent, companyId, message), usageEntry);
 });
+
+// ---------------------------------------------------------------------------
+// Public directory (Card-Protocol public-directory-0.2 annex)
+//
+//   public, no login:
+//     GET  /directory
+//     GET  /directory/cards/:cardId
+//     GET  /directory/bundles/:hash
+//     POST /directory/submissions
+//   internal review (server-side auth; no public write path):
+//     GET  /directory/review/queue
+//     POST /directory/review/submissions/:id/approve
+//     POST /directory/review/submissions/:id/reject
+//     POST /directory/review/submissions/:id/listing
+//     POST /directory/listings/demote
+//
+// Public reads only ever resolve a verified listing + signed bundle. Drafts,
+// rejections and approved-but-unlisted submissions are never visible publicly.
+// ---------------------------------------------------------------------------
+
+const DIRECTORY_SUBMIT_MAX_BYTES = 64 * 1024;
+const DIRECTORY_SUBMIT_PER_IP_PER_HOUR = (() => {
+  const raw = Number(process.env.HELIX_DIRECTORY_SUBMIT_PER_IP_HOUR);
+  return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 20;
+})();
+const directorySubmitHits = new Map<string, number[]>();
+
+function publicBaseUrl(req: FastifyRequest): string {
+  const configured = process.env.HELIX_PUBLIC_BASE_URL?.trim();
+  if (configured) return configured.replace(/\/+$/, "");
+  const fwd = req.headers["x-forwarded-host"];
+  const rawHost = (Array.isArray(fwd) ? fwd[0] : fwd) || req.headers.host || "";
+  const host = String(rawHost).split(",")[0].trim().replace(/:\d+$/, "");
+  if (!/^[a-z0-9.-]+$/i.test(host)) return "";
+  return `https://${host}`;
+}
+
+function directoryReviewerLabel(req: FastifyRequest): string {
+  const auth = (req as AuthCarrier).auth;
+  if (auth?.level === "operator") return "operator";
+  return `owner:${auth?.companyId ?? "unknown"}`;
+}
+
+/** Internal review gate: operator or owner-level credential/session only. */
+async function requireDirectoryReviewer(req: FastifyRequest, reply: FastifyReply): Promise<void> {
+  const auth = (req as AuthCarrier).auth;
+  if (auth && (auth.level === "operator" || auth.level === "owner")) return;
+  await reply.code(403).send({
+    ok: false,
+    error: "owner or operator credential required for directory review",
+    code: "REVIEWER_REQUIRED",
+  });
+}
+
+function canReviewSubmission(req: FastifyRequest, submission: Record<string, any>): boolean {
+  const auth = (req as AuthCarrier).auth;
+  if (!auth) return false;
+  if (auth.level === "operator") return true;
+  if (auth.level !== "owner") return false;
+  const card = submission.card ?? {};
+  const org = typeof card.organizationId === "string" ? card.organizationId : "";
+  const ownId = `dna_${String(auth.companyId ?? "").replace(/-/g, "")}`;
+  return org === auth.companyId || card.organizationId === auth.companyId || card.id === ownId;
+}
+
+function directoryBodySize(req: FastifyRequest): number {
+  const raw = (req as FastifyRequest & { rawBody?: Buffer }).rawBody;
+  if (Buffer.isBuffer(raw)) return raw.length;
+  try {
+    return Buffer.byteLength(JSON.stringify(req.body ?? {}), "utf8");
+  } catch {
+    return 0;
+  }
+}
+
+const DIRECTORY_HONEYPOT_KEYS = ["website_url", "company_fax", "honeypot", "_hp", "hp"] as const;
+
+function directoryHoneypotTripped(body: unknown): boolean {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return false;
+  const rec = body as Record<string, unknown>;
+  for (const key of DIRECTORY_HONEYPOT_KEYS) {
+    const v = rec[key];
+    if (typeof v === "string" && v.trim() !== "") return true;
+    if (v === true || (typeof v === "number" && v !== 0)) return true;
+  }
+  return false;
+}
+
+/** Remove empty honeypot fields before contract validation; they are form
+ *  plumbing, never part of a card-submission/0.2 envelope. */
+function stripDirectoryHoneypotFields(body: unknown): unknown {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return body;
+  const out: Record<string, unknown> = { ...(body as Record<string, unknown>) };
+  for (const key of DIRECTORY_HONEYPOT_KEYS) delete out[key];
+  return out;
+}
+
+// GET /directory — approved, listed cards only. Public, no login.
+app.get("/directory", async (_req, reply) => {
+  const cards = listPublicDirectory().map((entry) => publicListingDetail(entry));
+  reply.header("Cache-Control", "no-store");
+  return reply.code(200).send({ ok: true, format: "card-listing-index/0.2", cards, count: cards.length });
+});
+
+// GET /directory/cards/:cardId — read-only card detail with hash/version/status/doors.
+app.get("/directory/cards/:cardId", async (req, reply) => {
+  const { cardId } = req.params as { cardId: string };
+  const entry = getPublicDirectoryCard(cardId);
+  if (!entry) return reply.code(404).send({ ok: false, error: "card not found", code: "CARD_NOT_FOUND" });
+  reply.header("Cache-Control", "no-store");
+  return reply.code(200).send({ ok: true, ...publicCardView(entry) });
+});
+
+// GET /directory/bundles/:hash — signed public bundle referenced by an active listing.
+app.get("/directory/bundles/:hash", async (req, reply) => {
+  const { hash } = req.params as { hash: string };
+  const bundle = getListedPublicBundle(hash);
+  if (!bundle) return reply.code(404).send({ ok: false, error: "bundle not found", code: "BUNDLE_NOT_FOUND" });
+  reply.header("Cache-Control", "no-store");
+  return reply.code(200).send(bundle);
+});
+
+// POST /directory/submissions — public submit-card intake (no login).
+// Spam/abuse guard: per-IP hourly rate limit, honeypot, 64 KiB size cap.
+// Stored as state=draft, decision=null; never auto-published.
+app.post("/directory/submissions", async (req, reply) => {
+  const ip = (req.headers["x-real-ip"] as string) || req.ip || "unknown";
+  const now = Date.now();
+  const recent = (directorySubmitHits.get(ip) ?? []).filter((t) => now - t < 3_600_000);
+  if (recent.length >= DIRECTORY_SUBMIT_PER_IP_PER_HOUR) {
+    reply.header("Retry-After", "3600");
+    return reply.code(429).send({
+      ok: false,
+      error: "too many submissions from this address — try again later",
+      code: "rate_limit_exceeded",
+    });
+  }
+  recent.push(now);
+  directorySubmitHits.set(ip, recent);
+
+  if (directoryBodySize(req) > DIRECTORY_SUBMIT_MAX_BYTES)
+    return reply.code(413).send({ ok: false, error: "submission is too large", code: "SUBMISSION_TOO_LARGE" });
+
+  // Honeypot: silently accept and discard so a bot gets no signal.
+  if (directoryHoneypotTripped(req.body)) {
+    return reply.code(202).send({
+      ok: true,
+      state: "draft",
+      decision: null,
+      listed: false,
+      trusted: false,
+    });
+  }
+
+  const payload = stripDirectoryHoneypotFields(req.body);
+  const out = submitPublicCard(payload, { publicBaseUrl: publicBaseUrl(req) });
+  if (!out.ok)
+    return reply.code(out.status).send({
+      ok: false,
+      error: out.error,
+      code: out.code,
+      ...(out.errors ? { errors: out.errors } : {}),
+    });
+  return reply.code(202).send({
+    ok: true,
+    submission_id: out.submission.submission_id,
+    submitted_at: out.submission.submitted_at,
+    state: "draft",
+    decision: null,
+    listed: false,
+    trusted: false,
+  });
+});
+
+// Internal review queue — drafts/approved/rejected + active listings + receipts.
+app.get("/directory/review/queue", { preHandler: [requireAuth, requireDirectoryReviewer] },
+  async (req, reply) => {
+    const submissions = listDirectorySubmissions().filter((s) => canReviewSubmission(req, s));
+    const listings = listPublicDirectory().map((e) => e.listing);
+    const receipts = listDirectoryReceipts();
+    return reply.code(200).send({
+      ok: true,
+      submissions,
+      listings,
+      receipts,
+      verified_receipts: receipts.map((r) => verifyDirectoryReceipt(r)),
+    });
+  },
+);
+
+// Internal review decision: draft -> approved (reason null) | rejected (reason required).
+// Returns the updated submission only; listing write is a separate action.
+app.post("/directory/review/submissions/:id/approve", { preHandler: [requireAuth, requireDirectoryReviewer] },
+  async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const existing = readDirectorySubmission(id);
+    if (!existing) return reply.code(404).send({ ok: false, error: "submission not found", code: "SUBMISSION_NOT_FOUND" });
+    if (!canReviewSubmission(req, existing))
+      return reply.code(403).send({ ok: false, error: "not allowed to review that submission", code: "REVIEWER_FORBIDDEN" });
+    const body = (req.body ?? {}) as { at?: unknown; reason?: unknown };
+    const out = reviewDirectorySubmission(id, "approved", {
+      at: body.at,
+      reason: body.reason ?? null,
+      actor: directoryReviewerLabel(req),
+      by: directoryReviewerLabel(req),
+    });
+    if (!out.ok) return reply.code(out.status).send({ ok: false, error: out.error, code: out.code, ...(out.errors ? { errors: out.errors } : {}) });
+    return reply.code(200).send({ ok: true, submission: out.submission, receipt: out.receipt, listed: false });
+  },
+);
+
+app.post("/directory/review/submissions/:id/reject", { preHandler: [requireAuth, requireDirectoryReviewer] },
+  async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const existing = readDirectorySubmission(id);
+    if (!existing) return reply.code(404).send({ ok: false, error: "submission not found", code: "SUBMISSION_NOT_FOUND" });
+    if (!canReviewSubmission(req, existing))
+      return reply.code(403).send({ ok: false, error: "not allowed to review that submission", code: "REVIEWER_FORBIDDEN" });
+    const body = (req.body ?? {}) as { at?: unknown; reason?: unknown };
+    const out = reviewDirectorySubmission(id, "rejected", {
+      at: body.at,
+      reason: body.reason,
+      actor: directoryReviewerLabel(req),
+      by: directoryReviewerLabel(req),
+    });
+    if (!out.ok) return reply.code(out.status).send({ ok: false, error: out.error, code: out.code, ...(out.errors ? { errors: out.errors } : {}) });
+    return reply.code(200).send({ ok: true, submission: out.submission, receipt: out.receipt, listed: false });
+  },
+);
+
+// Separate internal listing write: only an approved submission can be listed.
+app.post("/directory/review/submissions/:id/listing", { preHandler: [requireAuth, requireDirectoryReviewer] },
+  async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const existing = readDirectorySubmission(id);
+    if (!existing) return reply.code(404).send({ ok: false, error: "submission not found", code: "SUBMISSION_NOT_FOUND" });
+    if (!canReviewSubmission(req, existing))
+      return reply.code(403).send({ ok: false, error: "not allowed to publish that submission", code: "REVIEWER_FORBIDDEN" });
+    const base = publicBaseUrl(req);
+    if (!/^https:\/\/[^\s]+$/.test(base))
+      return reply.code(503).send({ ok: false, error: "public base URL is not configured for listing writes", code: "PUBLIC_BASE_URL_MISSING" });
+    const out = publishDirectorySubmission(id, {
+      baseUrl: base,
+      actor: directoryReviewerLabel(req),
+    });
+    if (!out.ok) return reply.code(out.status).send({ ok: false, error: out.error, code: out.code, ...(out.errors ? { errors: out.errors } : {}) });
+    return reply.code(out.already_listed ? 200 : 201).send({
+      ok: true,
+      listing: out.listing,
+      receipt: out.receipt,
+      already_listed: Boolean(out.already_listed),
+    });
+  },
+);
+
+// Instant demotion: removes listing entries (optionally by card or listing id).
+app.post("/directory/listings/demote", { preHandler: [requireAuth, requireDirectoryReviewer] },
+  async (req, reply) => {
+    const body = (req.body ?? {}) as { listing_id?: string; card_id?: string; reason?: string };
+    const out = demoteDirectoryListing({
+      listingId: typeof body.listing_id === "string" ? body.listing_id : undefined,
+      cardId: typeof body.card_id === "string" ? body.card_id : undefined,
+      reason: typeof body.reason === "string" ? body.reason : undefined,
+      actor: directoryReviewerLabel(req),
+    });
+    if (!out.ok) return reply.code(out.status).send({ ok: false, error: out.error, code: out.code });
+    return reply.code(200).send({ ok: true, removed: out.removed, receipt: out.receipt });
+  },
+);
 
 // POST /directory/chat — the public concierge on the directory page.
 //
