@@ -1,6 +1,8 @@
 import { canonicalJson, cardHash } from "./business-md";
 import { emitCardMd, actingHash, ACTING_KEYS } from "./card-md";
 import { parseCardMd, verifyCardMd } from "./card-md-parse";
+import { importBrandBook } from "./brandbook-adapter";
+import { importDraftMarkdown } from "./draft-import";
 import {
   compileOpenshellPolicy,
   type CompiledOpenshellPolicy,
@@ -8,6 +10,9 @@ import {
 } from "./openshell-policy";
 
 export { canonicalJson, cardHash, emitCardMd, actingHash, ACTING_KEYS, parseCardMd, verifyCardMd };
+export { importBrandBook } from "./brandbook-adapter";
+export type { BrandBookImportOptions } from "./brandbook-adapter";
+export { importDraftMarkdown } from "./draft-import";
 export {
   compilePublicBundle,
   bundleHashOf,

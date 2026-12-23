@@ -1,0 +1,8 @@
+{
+  "source": "example-only",
+  "name": "Example Cafe",
+  "website": "https://example.invalid",
+  "tone": "warm",
+  "palette": ["#414042", "#ffc400"],
+  "offerings": ["coffee", "lunch"]
+}
