@@ -11,7 +11,7 @@ function shortHash(hash: string | undefined): string {
 
 function DirectoryCardTile({ card }: { card: DirectoryCardSummary }) {
   return (
-    <Link to={`/cards/${encodeURIComponent(card.card_id)}`} style={{ textDecoration: 'none', color: 'inherit' }}>
+    <Link to={`/cards/${encodeURIComponent(card.card_id)}`} className="card-tile" style={{ textDecoration: 'none', color: 'inherit' }}>
       <article className="glass glass-hover" style={{ padding: 'var(--pad)', display: 'flex', flexDirection: 'column', gap: 10, height: '100%' }}>
         <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 }}>
           <div style={{ minWidth: 0 }}>
@@ -85,51 +85,58 @@ export function DirectoryPage() {
 
   return (
     <PublicShell>
-      <section className="reveal" style={{ marginBottom: 24 }}>
-        <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
-          <div>
-            <h1 className="h1" style={{ margin: 0 }}>Approved business cards</h1>
-            <p className="sub" style={{ margin: '8px 0 0', fontSize: '.86rem', maxWidth: 620, lineHeight: 1.55 }}>
-              Browse public, owner-approved cards. Every entry is read-only and carries its
-              signed hash and version.
-            </p>
+      <section className="glass dir-hero reveal" aria-labelledby="directory-title">
+        <div>
+          <p className="dir-eyebrow">Owner-approved · signed · read-only</p>
+          <h1 id="directory-title">Approved business cards</h1>
+          <p className="sub">
+            Browse public, owner-approved cards. Every entry is read-only and carries its
+            signed hash and version.
+          </p>
+          <div className="dir-meta" aria-label="Directory guarantees">
+            <span className="pill"><Icon name="shield" size={12} /> Public layer only</span>
+            <span className="pill"><Icon name="card" size={12} /> Signed card hash</span>
+            <span className="pill"><Icon name="bolt" size={12} /> {loading ? 'Loading listings' : `${cards.length} listed`}</span>
           </div>
-          <Link to="/submit" className="btn btn-primary" style={{ textDecoration: 'none' }}>
-            <Icon name="onboard" size={15} /> List your business
-          </Link>
         </div>
+        <Link to="/submit" className="btn btn-primary" style={{ textDecoration: 'none' }}>
+          <Icon name="onboard" size={15} /> List your business
+        </Link>
       </section>
 
-      {loading && <div className="sub" style={{ padding: '2rem 0' }}>Loading directory…</div>}
+      {loading && <div className="sub" role="status" style={{ padding: '2rem 0' }}>Loading directory…</div>}
       {!loading && error && (
-        <div className="glass" role="alert" style={{ padding: '1.25rem', borderColor: 'rgba(248,113,113,.4)' }}>
+        <div className="glass" role="alert" style={{ padding: '1.25rem', borderColor: 'rgba(255,122,102,.4)' }}>
           <div style={{ color: 'var(--bad)', fontWeight: 700, marginBottom: 4 }}>Could not load the directory</div>
           <div className="sub">{error}</div>
         </div>
       )}
       {!loading && !error && cards.length === 0 && (
-        <div className="glass" style={{ padding: '2rem', textAlign: 'center' }}>
-          <div style={{ fontWeight: 650, marginBottom: 6 }}>No approved cards are listed yet</div>
-          <div className="sub" style={{ marginBottom: 14 }}>
+        <div className="glass empty-directory reveal reveal-1" role="status">
+          <span className="empty-icon" aria-hidden="true"><Icon name="card" size={26} /></span>
+          <h2>No approved cards are listed yet</h2>
+          <p>
             Submissions stay private drafts until an internal reviewer approves them and publishes
             a separate listing entry.
-          </div>
-          <Link to="/submit" className="btn btn-primary" style={{ textDecoration: 'none' }}>Submit a card</Link>
+          </p>
+          <Link to="/submit" className="btn btn-primary" style={{ textDecoration: 'none' }}>
+            <Icon name="onboard" size={15} /> Submit a card
+          </Link>
         </div>
       )}
       {!loading && !error && cards.length > 0 && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(250px, 1fr))', gap: 14 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(250px, 1fr))', gap: 16 }}>
           {cards.map((card) => <DirectoryCardTile key={`${card.card_id}@${card.card_version}`} card={card} />)}
         </div>
       )}
 
-      <section style={{ marginTop: 34 }}>
+      <section className="concierge-bar">
         {!chatOpen ? (
           <button className="btn btn-ghost" onClick={() => setChatOpen(true)}>
             <Icon name="spark" size={14} /> Ask the directory concierge
           </button>
         ) : (
-          <div className="glass" style={{ padding: 'var(--pad)', display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div className="glass" style={{ padding: 'var(--pad)', display: 'flex', flexDirection: 'column', gap: 10, flex: '1 1 100%' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
               <strong>Directory concierge</strong>
               <button className="btn btn-ghost" onClick={() => setChatOpen(false)} style={{ fontSize: '.75rem' }}>Close</button>
@@ -142,8 +149,8 @@ export function DirectoryPage() {
                 {chatTurns.map((turn, i) => (
                   <div key={i} style={{
                     alignSelf: turn.role === 'you' ? 'flex-end' : 'flex-start',
-                    maxWidth: '85%', padding: '.5rem .7rem', borderRadius: 10,
-                    background: turn.role === 'you' ? 'rgba(129,140,248,.18)' : 'rgba(255,255,255,.05)',
+                    maxWidth: '85%', padding: '.55rem .75rem', borderRadius: 12,
+                    background: turn.role === 'you' ? 'rgba(255,90,60,.16)' : 'rgba(14,107,122,.26)',
                     border: '1px solid var(--line-2)', fontSize: '.82rem', whiteSpace: 'pre-wrap',
                   }}>
                     {turn.text || (chatBusy && i === chatTurns.length - 1 ? '…' : '')}
@@ -160,7 +167,7 @@ export function DirectoryPage() {
                 maxLength={500}
                 placeholder="Find a coffee shop, plumber…"
                 aria-label="Message the directory concierge"
-                style={{ flex: '1 1 220px', background: 'rgba(0,0,0,.25)', border: '1px solid var(--line-2)', borderRadius: 8, color: 'var(--fg)', padding: '.5rem .7rem', fontSize: '.82rem' }}
+                style={{ flex: '1 1 220px', background: 'rgba(4,22,26,.55)', border: '1px solid var(--line-2)', borderRadius: 10, color: 'var(--fg)', padding: '.55rem .75rem', fontSize: '.82rem' }}
               />
               <button className="btn btn-primary" type="submit" disabled={chatBusy || !chatInput.trim()}>
                 {chatBusy ? 'Sending…' : 'Send'}
@@ -168,6 +175,7 @@ export function DirectoryPage() {
             </form>
           </div>
         )}
+        <span className="sub">Read-only helper for approved listings. No account needed.</span>
       </section>
     </PublicShell>
   )

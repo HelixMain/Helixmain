@@ -129,7 +129,7 @@ function ScheduledRow({
             </span>
           )}
           <span style={{
-            background: '#6366f122', color: 'var(--brand)',
+            background: '#FF5A3C22', color: 'var(--brand)',
             borderRadius: 4, padding: '0.15rem 0.5rem',
             fontSize: '0.72rem', fontWeight: 600,
           }}>

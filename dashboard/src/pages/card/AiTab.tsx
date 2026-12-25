@@ -169,7 +169,7 @@ export function AiTab() {
             return (
               <div key={a.key} style={{
                 padding: '10px 12px', borderRadius: 12, border: '1px solid var(--line)',
-                background: scoped ? 'rgba(129,140,248,.05)' : 'transparent',
+                background: scoped ? 'rgba(255,90,60,.05)' : 'transparent',
               }}>
                 <div style={{ display: 'flex', alignItems: 'baseline', gap: '.5rem', flexWrap: 'wrap' }}>
                   <span style={{ fontWeight: 600, fontSize: '.85rem' }}>{a.label}</span>

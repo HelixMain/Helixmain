@@ -39,7 +39,7 @@ export function CompanyCard({ company, health, buildOk }: Props) {
         <div style={{ display: 'flex', gap: '.7rem', minWidth: 0 }}>
           <div style={{
             width: 38, height: 38, borderRadius: 11, flexShrink: 0, display: 'grid', placeItems: 'center',
-            background: 'linear-gradient(140deg, rgba(129,140,248,.22), rgba(167,139,250,.10))',
+            background: 'linear-gradient(140deg, rgba(255,90,60,.22), rgba(255,194,75,.10))',
             border: '1px solid var(--line-2)', color: 'var(--brand)',
           }}>
             <Icon name="company" size={18} />

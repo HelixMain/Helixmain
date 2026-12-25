@@ -203,7 +203,7 @@ export function CompanyPage() {
               <div style={{ fontSize: '0.8rem', color: 'var(--fg-3)', marginBottom: '0.4rem' }}>Offerings</div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
                 {card.offerings.items.map((o) => (
-                  <span key={o} style={{ background: '#6366f122', color: 'var(--brand)', borderRadius: 5, padding: '0.2rem 0.6rem', fontSize: '0.78rem' }}>
+                  <span key={o} style={{ background: '#FF5A3C22', color: 'var(--brand)', borderRadius: 5, padding: '0.2rem 0.6rem', fontSize: '0.78rem' }}>
                     {o}
                   </span>
                 ))}

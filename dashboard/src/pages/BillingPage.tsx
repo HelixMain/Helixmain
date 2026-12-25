@@ -340,7 +340,7 @@ export function BillingPage() {
             const isCurrent = metering?.tier === tierKey
             return (
               <div key={tierKey} style={{
-                background: isCurrent ? '#6366f111' : 'var(--bg-2)',
+                background: isCurrent ? '#FF5A3C11' : 'var(--bg-2)',
                 border: isCurrent ? '1.5px solid var(--brand-2)' : '1px solid var(--line-2)',
                 borderRadius: 10,
                 padding: '1.25rem',

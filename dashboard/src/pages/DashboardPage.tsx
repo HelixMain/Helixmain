@@ -250,7 +250,7 @@ export function DashboardPage() {
           }}>
             <div style={{
               width: 54, height: 54, borderRadius: 16, display: 'grid', placeItems: 'center',
-              background: 'linear-gradient(140deg, rgba(129,140,248,.2), rgba(167,139,250,.08))',
+              background: 'linear-gradient(140deg, rgba(255,90,60,.2), rgba(255,194,75,.08))',
               color: 'var(--brand)', marginBottom: 4,
             }}>
               <Icon name="company" size={26} />

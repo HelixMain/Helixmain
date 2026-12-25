@@ -154,7 +154,7 @@ export function CardLayout() {
                 padding: '.4rem .7rem', borderRadius: 9, fontSize: '.83rem', textDecoration: 'none',
                 color: isActive ? 'var(--fg)' : 'var(--fg-3)',
                 fontWeight: isActive ? 600 : 450,
-                background: isActive ? 'linear-gradient(90deg, rgba(129,140,248,.16), rgba(129,140,248,.03))' : 'transparent',
+                background: isActive ? 'linear-gradient(90deg, rgba(255,90,60,.16), rgba(255,90,60,.03))' : 'transparent',
                 transition: 'background 160ms, color 160ms',
               })}>
               <Icon name={t.icon} size={14} /> {t.label}

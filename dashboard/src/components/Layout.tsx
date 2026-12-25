@@ -54,7 +54,7 @@ export function Layout() {
     display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
     width: 36, height: 30, borderRadius: 9, textDecoration: 'none', flexShrink: 0,
     color: active ? 'var(--fg)' : 'var(--fg-3)',
-    background: active ? 'linear-gradient(90deg, rgba(129,140,248,.18), rgba(129,140,248,.04))' : 'transparent',
+    background: active ? 'linear-gradient(90deg, rgba(255,90,60,.18), rgba(255,90,60,.04))' : 'transparent',
     transition: 'background 160ms, color 160ms',
   })
 
@@ -66,7 +66,7 @@ export function Layout() {
       <div className="aurora" />
 
       {/* Content clears the fixed bar. */}
-      <main className="reveal" style={{ padding: '22px 22px 74px' }}>
+      <main key={pathname} className="reveal app-main" style={{ padding: '22px 22px 74px', position: 'relative', zIndex: 1 }}>
         <Outlet />
       </main>
 

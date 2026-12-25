@@ -128,8 +128,8 @@ const metaRow: React.CSSProperties = {
 }
 
 const hookBox: React.CSSProperties = {
-  background: '#6366f111',
-  border: '1px solid #6366f133',
+  background: '#FF5A3C11',
+  border: '1px solid #FF5A3C33',
   borderRadius: 6,
   padding: '0.7rem 1rem',
   color: 'var(--brand)',

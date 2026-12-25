@@ -32,7 +32,7 @@ const TABS: Array<{ label: string; filter: AssetType | 'all' }> = [
 ]
 
 const TYPE_BADGE: Record<AssetType, { label: string; bg: string; color: string }> = {
-  card:           { label: 'Card',     bg: '#6366f122', color: 'var(--brand)' },
+  card:           { label: 'Card',     bg: '#FF5A3C22', color: 'var(--brand)' },
   campaign_asset: { label: 'Campaign', bg: '#f59e0b22', color: 'var(--warn)' },
   plan:           { label: 'Plan',     bg: '#10b98122', color: 'var(--ok)' },
   site:           { label: 'Site',     bg: '#3b82f622', color: 'var(--info)' },
@@ -91,9 +91,9 @@ export function PortfolioPage() {
     fontSize: '0.82rem',
     fontWeight: active ? 600 : 400,
     color: active ? 'var(--brand)' : 'var(--fg-3)',
-    background: active ? '#6366f122' : 'transparent',
+    background: active ? '#FF5A3C22' : 'transparent',
     border: '1px solid',
-    borderColor: active ? '#6366f155' : 'var(--line-2)',
+    borderColor: active ? '#FF5A3C55' : 'var(--line-2)',
     borderRadius: 6,
     cursor: 'pointer',
   })
@@ -235,8 +235,8 @@ export function PortfolioPage() {
                       fontSize: '0.78rem', fontWeight: 600,
                       color: 'var(--brand)', textDecoration: 'none',
                       padding: '0.3rem 0.75rem',
-                      background: '#6366f122', borderRadius: 6,
-                      border: '1px solid #6366f133',
+                      background: '#FF5A3C22', borderRadius: 6,
+                      border: '1px solid #FF5A3C33',
                     }}
                   >
                     {asset.type === 'site' ? 'View Site' :

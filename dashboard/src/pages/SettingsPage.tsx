@@ -158,8 +158,8 @@ export function SettingsPage() {
               <div key={p} style={{
                 display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap',
                 padding: '10px 12px', borderRadius: 12,
-                border: `1px solid ${active ? 'rgba(129,140,248,.35)' : 'var(--line)'}`,
-                background: active ? 'rgba(129,140,248,.06)' : 'transparent',
+                border: `1px solid ${active ? 'rgba(255,90,60,.35)' : 'var(--line)'}`,
+                background: active ? 'rgba(255,90,60,.06)' : 'transparent',
               }}>
                 <div style={{ minWidth: 110 }}>
                   <div style={{ fontWeight: 600, fontSize: '.85rem' }}>{PROVIDER_LABEL[p] ?? p}</div>

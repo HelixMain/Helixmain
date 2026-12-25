@@ -54,7 +54,7 @@ export function ChangelogViewer({ changelog, loading }: Props) {
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '0.4rem' }}>
               <div>
                 <span style={{
-                  background: '#6366f133', color: 'var(--brand)', borderRadius: 4,
+                  background: '#FF5A3C33', color: 'var(--brand)', borderRadius: 4,
                   padding: '0.1rem 0.45rem', fontSize: '0.7rem', fontWeight: 700, marginRight: '0.5rem',
                 }}>
                   v{entry.version}

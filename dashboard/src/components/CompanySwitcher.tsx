@@ -66,7 +66,7 @@ export function CompanySwitcher() {
                   style={{
                     display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%',
                     padding: '.5rem .55rem', borderRadius: 9, border: 0, cursor: 'pointer', textAlign: 'left',
-                    background: active ? 'rgba(129,140,248,.12)' : 'transparent',
+                    background: active ? 'rgba(255,90,60,.12)' : 'transparent',
                     color: active ? 'var(--brand)' : 'var(--fg-2)', fontSize: '.82rem',
                   }}>
                   <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.name}</span>
