@@ -1,0 +1,46 @@
+[
+  {
+    "label": "null-link-numeric-edge-and-embedded-yaml",
+    "payload": {
+      "card_version": 1,
+      "previous_version": null,
+      "previous_hash": null,
+      "status": "DRAFT",
+      "source": "# NostLink (DRAFT)\n```yaml\nconfidence_zero: 0.0\nsigned_zero: -0.0\nwhole: 1.0\n```\n",
+      "fields": {
+        "number.zero": 0,
+        "number.negative_zero": 0,
+        "number.integral_float": 1,
+        "number.fraction": 0.5,
+        "identity.missing": null
+      }
+    },
+    "canonical_utf8": "{\"card_version\":1,\"fields\":{\"identity.missing\":null,\"number.fraction\":0.5,\"number.integral_float\":1,\"number.negative_zero\":0,\"number.zero\":0},\"previous_hash\":null,\"previous_version\":null,\"source\":\"# NostLink (DRAFT)\\n```yaml\\nconfidence_zero: 0.0\\nsigned_zero: -0.0\\nwhole: 1.0\\n```\\n\",\"status\":\"DRAFT\"}",
+    "record_hash": "fcb519c159d315b7588e29ec1a0931d2a41b0c95ea81f1acf539c43c463daa42"
+  },
+  {
+    "label": "omitted-version-links-remain-omitted",
+    "payload": {
+      "card_version": 1,
+      "status": "DRAFT",
+      "fields": {
+        "number.zero": 0,
+        "number.integral_float": 1
+      }
+    },
+    "canonical_utf8": "{\"card_version\":1,\"fields\":{\"number.integral_float\":1,\"number.zero\":0},\"status\":\"DRAFT\"}",
+    "record_hash": "525e1214820f28d1560d6e578dd2daee0bdef01a2acdc6e08f3e7b7d452a55fe"
+  },
+  {
+    "label": "exponent-format-thresholds",
+    "payload": {
+      "e_minus_7": 1e-7,
+      "e_minus_6": 0.000001,
+      "e_plus_16": 12000000000000000,
+      "e_plus_20": 100000000000000000000,
+      "e_plus_21": 1e+21
+    },
+    "canonical_utf8": "{\"e_minus_6\":0.000001,\"e_minus_7\":1e-7,\"e_plus_16\":12000000000000000,\"e_plus_20\":100000000000000000000,\"e_plus_21\":1e+21}",
+    "record_hash": "8b3264c3b3f86b7a3d1bc4b9c587e0f7e50df55f1de8704d71cc92d5cbb2ab2d"
+  }
+]

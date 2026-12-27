@@ -91,6 +91,7 @@ test("tools/list exposes the platform, foundry, and hierarchy tools", async () =
         "dna_diff",
         "dna_extract",
         "dna_get",
+        "dna_import_draft",
         "dna_propose_change",
         "dna_sense",
         "history_list",
@@ -103,6 +104,10 @@ test("tools/list exposes the platform, foundry, and hierarchy tools", async () =
       assert.equal(t.inputSchema.type, "object");
       assert.ok(Array.isArray(t.inputSchema.required));
     }
+    const importer = result.tools.find((t) => t.name === "dna_import_draft");
+    assert.deepEqual(importer.inputSchema.required, ["source_path", "company_id"]);
+    assert.equal(importer.inputSchema.properties.source_path.type, "string");
+    assert.equal(importer.inputSchema.properties.company_id.type, "string");
   } finally {
     await close();
   }

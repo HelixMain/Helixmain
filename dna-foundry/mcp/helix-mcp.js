@@ -29,6 +29,7 @@
  *
  *   dna_extract         run the extractor swarm against a URL -> a DNA card
  *   dna_get             fetch a card by id
+ *   dna_import_draft    import a Library CARD.md draft into a canonical card
  *   dna_compile         compile a card into prompt/policy/allowlist/rag
  *   dna_diff            field-level diff between two card versions
  *   dna_propose_change  propose a governed card mutation
@@ -279,7 +280,7 @@ const TOOLS = [
     },
   },
 
-  // ── the seven DNA foundry tools. Names + schemas mirror dna-foundry/mcp/tools.json
+  // ── the DNA foundry tools. Names + schemas mirror dna-foundry/mcp/tools.json
   //    exactly; the implementation is the existing handlers.py (see dnaRun). ──────
   {
     name: "dna_extract",
@@ -302,6 +303,20 @@ const TOOLS = [
       type: "object",
       properties: { card_id: { type: "string", description: "Card id, e.g. dna_80a09ce4" } },
       required: ["card_id"],
+    },
+  },
+  {
+    name: "dna_import_draft",
+    description: "Import a Library steward CARD.md draft conservatively into a company's canonical card.json and compiled business-card/0.1. The source draft is retained with its SHA-256; only explicit identity fields are mapped and remaining fields stay unknown.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        source_path: { type: "string", description: "CARD.md path under the Clients Library" },
+        company_id: { type: "string", description: "Safe company portfolio slug" },
+        canonical_payload: { type: "object", description: "Optional normalized payload with a complete matching field_provenance map" },
+        field_provenance: { type: "object", description: "Required with canonical_payload; per-leaf status, value, source_ref, UTC capture time, and confidence" },
+      },
+      required: ["source_path", "company_id"],
     },
   },
   {
@@ -783,6 +798,11 @@ const HANDLERS = {
   // ── DNA foundry tools: dispatch to the existing handlers.py (see dnaRun) ───
   "dna_extract": (a) => dnaRun("dna_extract", { url: a.url, organization_id: a.organization_id }),
   "dna_get": (a) => dnaRun("dna_get", { card_id: a.card_id }),
+  "dna_import_draft": (a) => dnaRun("dna_import_draft", {
+    source_path: a.source_path, company_id: a.company_id,
+    ...(a.canonical_payload ? { canonical_payload: a.canonical_payload } : {}),
+    ...(a.field_provenance ? { field_provenance: a.field_provenance } : {}),
+  }),
   "dna_compile": (a) => dnaRun("dna_compile", { card_id: a.card_id }),
   "dna_diff": (a) => dnaRun("dna_diff", { card_a: a.card_a, card_b: a.card_b }),
   "dna_propose_change": (a) =>

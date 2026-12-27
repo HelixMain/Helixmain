@@ -216,6 +216,7 @@ import {
 } from "./services/economicApprovals";
 import { mintCallCode, listCallCodes, revokeCallCode, validateCallCode, consumeCallCode, callCodeAttemptAllowed, CallCodeError } from "./services/callCodes";
 import { verifyJson as verifyCallJson } from "./services/session";
+import { registerDraftImportRoute } from "./routes/draftImport";
 import {
   SESSION_COOKIE,
   CHALLENGE_COOKIE,
@@ -1732,6 +1733,14 @@ app.get("/cards/:id/proposals", { preHandler: [requireAuth, requireOwner] }, asy
     }
   }
   return reply.code(200).send({ ok: true, proposals: out });
+});
+
+// Owner-scoped, append-versioned draft import. No host paths accepted.
+registerDraftImportRoute(app, {
+  companiesRoot: HELIX_COMPANIES,
+  preHandler: [requireAuth, requireOwner],
+  authFor: (request) => (request as AuthCarrier).auth,
+  portfolioFor: (auth) => portfolio(auth as KeyRecord),
 });
 
 // GET /companies — list helix companies + any extracted cards in CARDS dir

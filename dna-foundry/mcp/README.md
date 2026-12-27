@@ -5,7 +5,7 @@ they decide nothing and duplicate no logic.
 
 | server | file | what it is |
 |---|---|---|
-| `helix` | `helix-mcp.js` | the platform surface — voice / content / leads / site / billing / analytics / crm, plus the seven `dna.*` foundry tools |
+| `helix` | `helix-mcp.js` | the platform surface — voice / content / leads / site / billing / analytics / crm, plus the eight `dna.*` foundry tools |
 | `spark` | `spark-gate-mcp.js` | the SparkGatekeeper gate shim — one `invoke` tool |
 
 ## helix-mcp — the platform surface
