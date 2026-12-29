@@ -62,9 +62,11 @@ Arguments:
   step 2 (no re-roll).
 - `leads.discover` — `companyId` (req), plus `lat`/`lng`/`radiusMeters` (OSM
   path) or `industry`/`location`/`size`/`keywords` (Apollo path).
-- `site.publish` — `companyId` (req). Returns the API's real public `url`
-  (`https://helixmain.duckdns.org/b/<companyId>/`), charged only after a
-  successful build.
+- `site.publish` — `companyId` (req). The tool still reports the publisher's
+  current live URL (`https://helixmain.duckdns.org/b/<companyId>/`) until
+  the owner claims DuckDNS and approves a cutover. The planned canonical
+  URL is `https://nostlink.duckdns.org/b/<companyId>/`. A real domain comes
+  after clients. Charged only after a successful build. Nothing here publishes.
 - `billing.status` — `companyId` (req), `action` (`status` default | `config` |
   `checkout` | `portal`), optional `from`/`to` (status), `priceId` (checkout).
   `status` composes credits + latest plan + usage history; a company with no plan

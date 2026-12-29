@@ -1,4 +1,11 @@
 {{ define "title" }}{{ if eq .Section "b" }}Business pages{{ else }}{{ .Title }}{{ end }} — {{ .Site.Title }}{{ end }}
+{{ define "head" }}
+{{ $ogTitle := .Title }}
+{{ if eq .Section "b" }}{{ $ogTitle = "Business pages" }}{{ end }}
+<meta property="og:title" content="{{ $ogTitle }} — {{ .Site.Title }}">
+<meta property="og:type" content="website">
+<meta property="og:url" content="{{ .Permalink }}">
+{{ end }}
 {{ define "main" }}
 {{ $title := .Title }}
 {{ if eq .Section "b" }}{{ $title = "Business pages" }}{{ end }}

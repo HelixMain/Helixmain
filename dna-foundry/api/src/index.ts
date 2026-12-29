@@ -76,6 +76,7 @@ import {
   submitPublicCard,
   verifyDirectoryReceipt,
 } from "./services/directory";
+import { DirectoryReadCache, WindowLimiter, directoryPublicHeaders } from "./services/directoryGuard";
 import {
   captureRevision,
   listRevisions,
@@ -4953,28 +4954,68 @@ function stripDirectoryHoneypotFields(body: unknown): unknown {
   return out;
 }
 
+const directoryReadLimiter = new WindowLimiter(300, 60_000);
+const directoryIndexCache = new DirectoryReadCache<{ ok: true; format: string; cards: unknown[]; count: number }>(0);
+
+function directoryClientKey(req: FastifyRequest): string {
+  const real = req.headers["x-real-ip"];
+  const raw = Array.isArray(real) ? real[0] : real;
+  return String(raw || req.ip || "unknown");
+}
+
+function applyDirectoryReadHeaders(reply: FastifyReply, cacheState: "hit" | "miss"): void {
+  for (const [name, value] of Object.entries(directoryPublicHeaders())) reply.header(name, value);
+  reply.header("X-Directory-Cache", cacheState);
+}
+
+function directoryReadBlocked(req: FastifyRequest, reply: FastifyReply): boolean {
+  const decision = directoryReadLimiter.check(directoryClientKey(req), Date.now());
+  if (decision.allowed) return false;
+  applyDirectoryReadHeaders(reply, "miss");
+  reply.header("Retry-After", String(decision.retry_after));
+  void reply.code(429).send({ ok: false, error: "too many directory reads", code: "rate_limit_exceeded" });
+  return true;
+}
+
 // GET /directory — approved, listed cards only. Public, no login.
-app.get("/directory", async (_req, reply) => {
+// Read cache TTL is 0, so the listing is rebuilt every time. Headers stay no-store.
+app.get("/directory", async (req, reply) => {
+  if (directoryReadBlocked(req, reply)) return;
+  const cached = directoryIndexCache.get("listing", Date.now());
+  if (cached) {
+    applyDirectoryReadHeaders(reply, "hit");
+    return reply.code(200).send(cached);
+  }
   const cards = listPublicDirectory().map((entry) => publicListingDetail(entry));
-  reply.header("Cache-Control", "no-store");
-  return reply.code(200).send({ ok: true, format: "card-listing-index/0.2", cards, count: cards.length });
+  const body = { ok: true as const, format: "card-listing-index/0.2", cards, count: cards.length };
+  directoryIndexCache.set("listing", body, Date.now());
+  applyDirectoryReadHeaders(reply, "miss");
+  return reply.code(200).send(body);
 });
 
 // GET /directory/cards/:cardId — read-only card detail with hash/version/status/doors.
 app.get("/directory/cards/:cardId", async (req, reply) => {
+  if (directoryReadBlocked(req, reply)) return;
   const { cardId } = req.params as { cardId: string };
   const entry = getPublicDirectoryCard(cardId);
-  if (!entry) return reply.code(404).send({ ok: false, error: "card not found", code: "CARD_NOT_FOUND" });
-  reply.header("Cache-Control", "no-store");
+  if (!entry) {
+    applyDirectoryReadHeaders(reply, "miss");
+    return reply.code(404).send({ ok: false, error: "card not found", code: "CARD_NOT_FOUND" });
+  }
+  applyDirectoryReadHeaders(reply, "miss");
   return reply.code(200).send({ ok: true, ...publicCardView(entry) });
 });
 
 // GET /directory/bundles/:hash — signed public bundle referenced by an active listing.
 app.get("/directory/bundles/:hash", async (req, reply) => {
+  if (directoryReadBlocked(req, reply)) return;
   const { hash } = req.params as { hash: string };
   const bundle = getListedPublicBundle(hash);
-  if (!bundle) return reply.code(404).send({ ok: false, error: "bundle not found", code: "BUNDLE_NOT_FOUND" });
-  reply.header("Cache-Control", "no-store");
+  if (!bundle) {
+    applyDirectoryReadHeaders(reply, "miss");
+    return reply.code(404).send({ ok: false, error: "bundle not found", code: "BUNDLE_NOT_FOUND" });
+  }
+  applyDirectoryReadHeaders(reply, "miss");
   return reply.code(200).send(bundle);
 });
 

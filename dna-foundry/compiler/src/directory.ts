@@ -440,7 +440,13 @@ export function validateSubmission(
     return fail("SUBMISSION_BAD_VERSION", "card.version must be a positive integer");
   if (card.status !== "draft" && card.status !== "owner-confirmed" && card.status !== "live")
     return fail("SUBMISSION_INVALID", "card.status must be draft, owner-confirmed or live");
-  if (!isPlainObject(card.identity) || typeof card.identity.name !== "string")
+  // A blank or whitespace-only name is missing. A name that has other characters
+  // is kept exactly as submitted; this check does not trim it.
+  if (
+    !isPlainObject(card.identity) ||
+    typeof card.identity.name !== "string" ||
+    card.identity.name.trim() === ""
+  )
     return fail("SUBMISSION_INVALID", "card.identity.name is required");
   if (typeof card.hash !== "string" || !HEX64.test(card.hash))
     return fail("SUBMISSION_HASH_MISMATCH", "card.hash must be 64-char lowercase hex");

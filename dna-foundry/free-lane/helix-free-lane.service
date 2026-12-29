@@ -1,0 +1,14 @@
+[Unit]
+Description=Helix free-lane QR sidecar (not helix-agent-voice)
+After=network.target
+
+[Service]
+Type=simple
+User=openbot
+WorkingDirectory=/opt/helixmain/repos/OMO/dna-foundry/free-lane
+ExecStart=/opt/helixmain/venv/bin/python -c "import free_lane,pathlib; s=free_lane.serve('127.0.0.1',8022,pathlib.Path('fixtures/slice-card.json')); s.serve_forever()"
+Restart=no
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

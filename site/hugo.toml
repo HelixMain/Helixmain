@@ -1,5 +1,7 @@
-baseURL = "https://helixmain.duckdns.org"
-title = "OMO"
+# Demo landing host. Real domain comes after clients.
+# Not published and not a DNS change.
+baseURL = "https://nostlink.duckdns.org/"
+title = "NostLink"
 
 [params]
   tagline = "Every local business gets its own AI"

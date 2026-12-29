@@ -1,0 +1,20 @@
+{
+  "prospect_card": {
+    "name": "Free Lane Fixture",
+    "status": "INTERNAL_DRAFT",
+    "trust_status": "UNTRUSTED_DRAFT",
+    "publication_status": "internal_only",
+    "identity": {
+      "legal_business_name": null,
+      "brand_name": "Free Lane Fixture",
+      "business_category": "Test",
+      "website": "https://example.invalid/free-lane",
+      "contact": {
+        "email": null,
+        "phone": null
+      }
+    },
+    "null_fields": ["legal_business_name", "pricing", "offers"],
+    "blockers": ["Gate 1 HOLD"]
+  }
+}

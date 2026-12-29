@@ -1,0 +1,15 @@
+{
+  "router": "helix-provider-router/0.1",
+  "order": ["kilo", "ovh", "nemotron", "ollama"],
+  "spend_usd": 0,
+  "providers": {
+    "kilo": {"api_base": null, "model": null, "requires_key": true},
+    "ovh": {"api_base": null, "model": null, "requires_key": true},
+    "nemotron": {"api_base": null, "model": null, "requires_key": true},
+    "ollama": {
+      "api_base": "http://127.0.0.1:11434",
+      "model": "qwen3:0.6b",
+      "requires_key": false
+    }
+  }
+}

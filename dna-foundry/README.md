@@ -1,11 +1,11 @@
 # Helix DNA Foundry
 
-**HelixMain creates and maintains a business's CARD.md. The card is the
+**NostLink creates and maintains a business's CARD.md. The card is the
 product; every agent is a consumer.**
 
 A local business's website, reviews, hours, offerings, voice, policies —
 extracted once into a versioned `CARD.md`, then kept in sync by a
-sense → propose → gate → apply loop. Every agent HelixMain deploys for that
+sense → propose → gate → apply loop. Every agent NostLink deploys for that
 business (web chat, phone, email, social) reads the same card, so the
 business speaks with one voice everywhere.
 
@@ -116,6 +116,24 @@ python3 swarm/mutate.py decide --proposal prop_xxx --approve
 python3 mcp/server.py
 ```
 
+### Staging smoke used in this pass (2026-12-28)
+
+The API was built and started on a free loopback port with a throwaway card root,
+never the live 3101 service:
+
+```sh
+cd api && npm run build
+HELIX_ENVIRONMENT=staging HELIX_CARD_ROOT=/tmp/dna-staging/companies \
+  HELIX_PORT=3211 HELIX_PUBLIC_BASE_URL=http://127.0.0.1:3211 \
+  node dist/index.js
+curl -sS http://127.0.0.1:3211/health        # 200 {"ok":true,"service":"dna-foundry"}
+curl -sS http://127.0.0.1:3211/directory     # 200 empty listing, count 0
+```
+
+Only that staging process was stopped; the live API on 3101 was not touched.
+Full commands, counts and the one exact blocker are in
+`hq-pass-2026-12-28-leads/omo-dna-e2e-2026-12-28.md` and `RUNBOOK.md`.
+
 ## Stubs (honest list)
 
 - Jev provider: built against the real API shape
@@ -129,8 +147,7 @@ python3 mcp/server.py
   renderer not wired yet.
 - Reviews: on-site testimonials only; no third-party review APIs.
 - Compiler emits a RAG *manifest*, not a vector index.
-- Operator UI is static (reads files written by demo.sh); API has no auth;
-  job store is the filesystem.
+- Operator UI is static (reads files written by demo.sh). Public directory reads are unauthenticated; owner/operator routes require credentials. Job store is the filesystem.
 
 ## Contract
 

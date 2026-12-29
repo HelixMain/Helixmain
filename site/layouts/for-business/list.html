@@ -1,3 +1,9 @@
+{{ define "head" }}
+<meta property="og:title" content="{{ .Title }}">
+<meta property="og:description" content="Your business gets a voice AI that actually knows your hours, services, and policies — not a generic chatbot.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="{{ .Permalink }}">
+{{ end }}
 {{ define "main" }}
 <style>
   .pitch { max-width: 640px; }
@@ -42,7 +48,8 @@
   <div class="cta-box">
     <h2>Get started</h2>
     <p>We're onboarding local businesses now. Reach out and we'll set up your card.</p>
-    <a href="mailto:hello@helixmain.com">Contact us</a>
+    <!-- Demo host only. Not a configured mailbox. This page is not published. -->
+    <a href="mailto:hello@nostlink.duckdns.org">Contact us</a>
   </div>
 </div>
 {{ end }}

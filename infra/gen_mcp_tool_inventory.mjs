@@ -68,6 +68,7 @@ export const EFFECT = {
   ],
   // foundry tools (handlers.py)
   dna_extract: ["consequential", "runs the swarm and writes a new card version"],
+  dna_import_draft: ["consequential", "imports a Library draft and writes a company card version"],
   dna_get: ["read-only", "reads one card from disk"],
   dna_compile: ["consequential", "writes compiled artifacts into dna-foundry/compiled"],
   dna_diff: ["read-only", "computes a field-level diff between two cards"],

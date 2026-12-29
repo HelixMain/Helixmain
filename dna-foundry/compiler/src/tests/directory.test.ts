@@ -168,6 +168,20 @@ test("submission intake rejects self-publish, bad hash and wrong version", () =>
   badHash.card.hash = "0".repeat(64);
   assert.equal(intakeSubmission(badHash).code, "SUBMISSION_HASH_MISMATCH");
 
+  const blankName = JSON.parse(JSON.stringify(sub));
+  blankName.card.identity.name = "";
+  const blankNameCheck = intakeSubmission(blankName);
+  assert.equal(blankNameCheck.ok, false);
+  assert.equal(blankNameCheck.code, "SUBMISSION_INVALID");
+  assert.deepEqual(blankNameCheck.errors, ["card.identity.name is required"]);
+
+  const spaceName = JSON.parse(JSON.stringify(sub));
+  spaceName.card.identity.name = " \t ";
+  const spaceNameCheck = intakeSubmission(spaceName);
+  assert.equal(spaceNameCheck.ok, false);
+  assert.equal(spaceNameCheck.code, "SUBMISSION_INVALID");
+  assert.deepEqual(spaceNameCheck.errors, ["card.identity.name is required"]);
+
   const badVersion = JSON.parse(JSON.stringify(sub));
   badVersion.card.version = 2;
   badVersion.card.acting_hash = actingHash(badVersion.card);

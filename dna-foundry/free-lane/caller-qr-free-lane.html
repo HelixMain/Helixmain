@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en-US">
+<head>
+  <meta charset="utf-8">
+  <title>Free lane QR prototype</title>
+  <style>
+    body { font-family: Georgia, serif; margin: 2rem; color: #1c1915; background: #f6f1e7; }
+    main { max-width: 38rem; }
+    .banner { background: #3f2e22; color: #f6f1e7; padding: 0.6rem 0.8rem; }
+    label, button, input { font: inherit; }
+    input { width: 100%; margin: 0.4rem 0 0.8rem; }
+    button { background: #3f2e22; color: #f6f1e7; border: 0; padding: 0.4rem 0.8rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <p class="banner">Internal prototype. Not the live caller. English only (en-US). Not published.</p>
+    <h1>Free lane</h1>
+    <p>Moonshine en, local Ollama qwen3:0.6b, Piper en_US. This page does not start a call and does not load a paid voice.</p>
+    <p>Local call, JSON only, after the sidecar is started: POST http://127.0.0.1:8022/v1/turn with {"text":"Tell me the website"}.</p>
+    <p>The sidecar is off until someone starts it on this machine. The live voice service on port 8011 is a different program.</p>
+  </main>
+</body>
+</html>

@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="en-US">
+<head>
+  <meta charset="utf-8">
+  <title>Free lane QR prototype</title>
+  <link rel="stylesheet" href="./free-lane.css">
+</head>
+<body>
+  <main>
+    <p class="banner">Internal prototype. Not the live caller. English only (en-US). Not published.</p>
+    <h1>Free lane</h1>
+    <p>Moonshine en, local Ollama qwen3:0.6b, Piper en_US. This page does not start a call and does not load a paid voice.</p>
+    <p>Local call, JSON only, after the sidecar is started: POST http://127.0.0.1:8022/v1/turn with {"text":"Tell me the website"}.</p>
+    <p>The sidecar is off until someone starts it on this machine. The live voice service on port 8011 is a different program.</p>
+    <p id="rtc-status">WebRTC stats stay in this page. Nothing is dialed.</p>
+    <script type="module" src="./free-lane-boot.js"></script>
+  </main>
+</body>
+</html>

@@ -339,7 +339,13 @@ export function submitPublicCard(
     return fail(400, "SUBMISSION_INVALID", "card.format is frontmatter-only and must not appear in JSON");
   if (card.status !== "draft" && card.status !== "owner-confirmed" && card.status !== "live")
     return fail(400, "SUBMISSION_INVALID", "card.status must be draft, owner-confirmed or live");
-  if (!card.identity || typeof card.identity !== "object" || typeof card.identity.name !== "string")
+  // A blank or whitespace-only name is missing. A name that has other characters
+  // is kept exactly as submitted; this check does not trim it.
+  const identityName =
+    card.identity && typeof card.identity === "object" && !Array.isArray(card.identity)
+      ? card.identity.name
+      : undefined;
+  if (typeof identityName !== "string" || identityName.trim() === "")
     return fail(400, "SUBMISSION_INVALID", "card.identity.name is required");
 
   // Content hashes are derivable integrity fields, not fabricated defaults.

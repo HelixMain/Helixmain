@@ -1,3 +1,9 @@
+{{ define "head" }}
+<meta property="og:title" content="{{ .Title }}">
+<meta property="og:description" content="Local businesses with AI voice agents">
+<meta property="og:type" content="website">
+<meta property="og:url" content="{{ .Permalink }}">
+{{ end }}
 {{ define "main" }}
 <style>
   .dir-header { margin-bottom: 1.5rem; }

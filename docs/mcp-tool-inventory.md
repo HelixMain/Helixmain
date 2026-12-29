@@ -14,25 +14,26 @@ and fails the test, rather than looking harmless by accident.
 
 | server | tools | read-only | consequential | what it is |
 | --- | --- | --- | --- | --- |
-| `helix-mcp` | 16 | 5 | 11 | the platform surface (API tools + the seven dna.* foundry tools) |
+| `helix-mcp` | 17 | 5 | 12 | the platform surface (API tools + the seven dna.* foundry tools) |
 | `spark-gate-mcp` | 1 | 0 | 1 | the SparkGatekeeper gate shim |
-| **total** | **17** | **5** | **12** | |
+| **total** | **18** | **5** | **13** | |
 
-The checklist's counts are corrected here: `helix-mcp` claims 27, serves 16; `spark-gate-mcp` claims 13, serves 1. These are the numbers the servers answer with, which is why the list is generated.
+The checklist's counts are corrected here: `helix-mcp` claims 27, serves 17; `spark-gate-mcp` claims 13, serves 1. These are the numbers the servers answer with, which is why the list is generated.
 
-## `helix-mcp` (16 tools)
+## `helix-mcp` (17 tools)
 
 | tool | purpose | input keys | required | effect |
 | --- | --- | --- | --- | --- |
 | `voice_call` | Run one turn of a company's card-grounded voice agent: send what the caller said, get the agent's reply. | `companyId`, `message`, `role`, `cardId` | `companyId`, `message` | **consequential** |
 | `content_generate` | Generate a marketing campaign for a company, grounded in its card. | `companyId`, `cardId`, `goal`, `channels`, `prd` | `companyId` | **consequential** |
 | `leads_discover` | Hunt leads for a company. | `companyId`, `cardId`, `industry`, `location`, `size`, `keywords`, `lat`, `lng`, `radiusMeters` | `companyId` | **consequential** |
-| `site_publish` | Publish the company's landing page to the public site and return its real URL (https://helixmain.duckdns.org/b/{companyId}/). | `companyId` | `companyId` | **consequential** |
+| `site_publish` | Publish the company's landing page. The running tool still names the current live URL (https://helixmain.duckdns.org/b/{companyId}/). Planned canonical URL, once claimed: https://nostlink.duckdns.org/b/{companyId}/. A real domain comes after clients. This row is not a publish. | `companyId` | `companyId` | **consequential** |
 | `billing_status` | A company's billing surface. | `companyId`, `action`, `priceId`, `from`, `to` | `companyId` | **consequential** |
 | `analytics_query` | Read a company's analytics for a period. | `companyId`, `period`, `enriched` | `companyId` | read-only |
 | `crm_manage` | Work a company's CRM. | `companyId`, `action`, `stage`, `contactId`, `contact`, `note`, `updates`, `cardId`, `proposalId`, `summary` | `companyId` | **consequential** |
 | `dna_extract` | Run the extractor swarm against a business URL (or file:// fixture) and emit a validated, versioned DNA card. | `url`, `organization_id` | `url` | **consequential** |
 | `dna_get` | Fetch a DNA card by id from the foundry card tree. | `card_id` | `card_id` | read-only |
+| `dna_import_draft` | Import a Library steward CARD.md draft conservatively into a company's canonical card.json and compiled business-card/0.1. | `source_path`, `company_id`, `canonical_payload`, `field_provenance` | `source_path`, `company_id` | **consequential** |
 | `dna_compile` | Deterministically compile a DNA card into system prompt, policy seed, tool allowlist, and RAG manifest. | `card_id` | `card_id` | **consequential** |
 | `dna_diff` | Field-level diff between two card versions. | `card_a`, `card_b` | `card_a`, `card_b` | read-only |
 | `dna_propose_change` | Propose a governed mutation to a DNA card (field, old, new, evidence, confidence). | `card_id`, `field`, `old`, `new`, `evidence`, `confidence` | `card_id`, `field`, `old`, `new` | **consequential** |
@@ -58,6 +59,7 @@ The checklist's counts are corrected here: `helix-mcp` claims 27, serves 16; `sp
 | `billing_status` | action=checkout creates a real Stripe session |
 | `crm_manage` | create/update record proposals, and confirm/deny applies them |
 | `dna_extract` | runs the swarm and writes a new card version |
+| `dna_import_draft` | imports a Library draft and writes a company card version |
 | `dna_compile` | writes compiled artifacts into dna-foundry/compiled |
 | `dna_propose_change` | records a governed mutation (may mint a version) |
 | `dna_decide_proposal` | approval mints a new card version |
